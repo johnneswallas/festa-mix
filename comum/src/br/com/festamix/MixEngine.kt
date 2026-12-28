@@ -1,0 +1,198 @@
+package br.com.festamix
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+/**
+ * Dois decks e uma fila. O deck ativo toca; o outro já fica com a próxima música carregada.
+ * Tudo passa pelo [fader]: a mixagem automática apenas o move sozinha.
+ * Use só na thread principal.
+ */
+class MixEngine(private val platform: Platform) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val store = Store(platform)
+    val queue = mutableStateListOf<Track>()
+    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, ::onFailed) }
+
+    var active by mutableIntStateOf(0)
+        private set
+    var fader by mutableFloatStateOf(0f)
+        private set
+    var playing by mutableStateOf(false)
+        private set
+    var mixing by mutableStateOf(false)
+        private set
+    var message by mutableStateOf<String?>(null)
+
+    val current get() = decks[active]
+    val next get() = decks[1 - active]
+
+    private var mixMs = 8_000L
+    private var gliding = false
+    private var touching = false
+    private var interrupted = false
+
+    init {
+        queue += store.loadQueue()
+        fill()
+        scope.launch {
+            var last = System.nanoTime() / 1_000_000
+            while (true) {
+                val now = System.nanoTime() / 1_000_000
+                tick(now - last)
+                last = now
+                delay(if (mixing || gliding || touching) 25L else if (playing) 100L else 400L)
+            }
+        }
+    }
+
+    fun play() {
+        if (!platform.beforePlay()) {
+            message = "Outro app está usando o áudio (uma ligação, por exemplo)."
+            return
+        }
+        playing = true
+    }
+
+    fun pause() {
+        interrupted = false
+        stopDecks()
+        platform.afterPause()
+    }
+
+    /** Outro app pegou o áudio; se for por pouco tempo (uma ligação), a festa volta sozinha. */
+    fun interrupt(temporary: Boolean) {
+        interrupted = temporary && (playing || interrupted)
+        stopDecks()
+    }
+
+    fun endInterruption() { if (interrupted) { interrupted = false; playing = true } }
+
+    private fun stopDecks() {
+        playing = false
+        decks.forEach { it.run(false) }
+    }
+
+    /** Passa agora para a próxima música, com crossfade. */
+    fun mixNow() {
+        if (next.track == null) { message = "Não há próxima música na fila."; return }
+        if (!next.canPlay) { message = "A próxima música ainda está carregando."; return }
+        if (!playing || !current.canPlay) commit() else startMix()
+    }
+
+    private fun startMix() {
+        val c = current
+        mixMs = MixPlan.fadeMs((store.fadeSeconds * 1000).toLong(), c.start, c.end, c.duration - c.position)
+        mixing = true
+    }
+
+    fun dragFader(x: Float) {
+        touching = true
+        mixing = false
+        gliding = false
+        fader = x.coerceIn(0f, 1f)
+    }
+
+    fun releaseFader() { touching = false }
+
+    fun add(t: Track) { queue += t; changed() }
+
+    /** Toca logo depois da atual; a que estava preparada volta para o começo da fila. */
+    fun addNext(t: Track) {
+        val cued = next.track
+        if (cued == null || next.started) queue.add(0, t)
+        else { queue.add(0, cued); next.load(t) }
+        changed()
+    }
+
+    fun promote(index: Int) { addNext(queue.removeAt(index)) }
+
+    fun removeAt(index: Int) { queue.removeAt(index); changed() }
+
+    fun move(index: Int, by: Int) {
+        val to = index + by
+        if (to in queue.indices) { queue.add(to, queue.removeAt(index)); store() }
+    }
+
+    /** Tira a música preparada no deck que não está tocando. */
+    fun eject() { if (!next.started) { next.clear(); changed() } }
+
+    fun clearQueue() { queue.clear(); store() }
+
+    private fun changed() { fill(); store() }
+
+    private fun store() = store.saveQueue(listOfNotNull(current.track, next.track) + queue)
+
+    private fun fill() {
+        if (current.track == null && next.track == null) {
+            queue.removeFirstOrNull()?.let { fader = active.toFloat(); current.load(it) }
+        }
+        if (current.track != null && next.track == null) queue.removeFirstOrNull()?.let { next.load(it) }
+    }
+
+    /** O outro deck vira o ativo e o antigo recebe a próxima da fila. */
+    private fun commit() {
+        current.clear()
+        active = 1 - active
+        mixing = false
+        gliding = true
+        changed()
+    }
+
+    private fun onFailed(deck: Deck, t: Track) {
+        message = "Não consegui tocar \"${t.title}\". Passei para a próxima."
+        deck.clear()
+        if (deck === current && next.track != null) commit() else { mixing = false; gliding = true; changed() }
+    }
+
+    private fun tick(dt: Long) {
+        decks.forEach { it.tick() }
+        val home = active.toFloat()
+        if (gliding) {
+            val step = dt / 600f
+            if (abs(fader - home) <= step) { fader = home; gliding = false } else fader += if (home > fader) step else -step
+        }
+        if (playing) advance(dt)
+        // Só divide o volume quando os dois tocam; mover o fader sem próxima música não gera silêncio.
+        val (a, b) = MixPlan.gains(fader)
+        val both = current.started && next.started
+        decks.forEachIndexed { i, d -> d.volume(if (both) (if (i == 0) a else b) else 1f) }
+    }
+
+    private fun advance(dt: Long) {
+        val c = current
+        val n = next
+        if (c.track == null) { if (n.track != null) commit() else fill(); return }
+        if (c.ended) {
+            if (n.canPlay) { n.run(true); commit() } else if (n.track == null) { c.clear(); changed() }
+            return
+        }
+        if (c.canPlay && !c.started) c.run(true)
+        if (n.ended) { n.clear(); mixing = false; gliding = true; changed(); return }
+        if (gliding) return
+
+        if (!touching && !mixing && n.canPlay) {
+            val fade = MixPlan.fadeMs((store.fadeSeconds * 1000).toLong(), c.start, c.end, Long.MAX_VALUE)
+            if (c.canPlay && c.position >= c.end - fade) startMix()
+        }
+        if (mixing && (n.canPlay || n.started)) {
+            val step = dt.toFloat() / mixMs
+            fader = (fader + if (active == 0) step else -step).coerceIn(0f, 1f)
+        }
+        val away = abs(fader - active)
+        if (away > 0.02f && n.canPlay && !n.started) n.run(true)
+        if (away >= 0.99f && n.started) commit()
+        else if (away <= 0.01f && !mixing && n.started) n.run(false)
+    }
+}

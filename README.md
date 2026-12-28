@@ -1,0 +1,39 @@
+# Festa Mix
+
+Mixer de festa para **PC (Windows)** e Android. Você busca músicas no YouTube, põe na fila e o app passa de uma para a outra com crossfade, sem parar.
+
+- Dois decks (A e B): enquanto um toca, o outro já deixa a próxima música carregada.
+- Adicione, reordene e remova músicas da fila com a festa rolando.
+- Passagem automática de 2 a 15 s, botão **Mixar agora** ou crossfader na mão.
+- Só áudio e capa, sem vídeo e sem anúncios. Não usa conta Google nem microG.
+- Pula patrocínio, introdução e falação marcados pela comunidade [SponsorBlock](https://sponsor.ajay.app).
+- Nivela o volume entre as músicas.
+- A fila fica salva se o app fechar.
+
+## Baixar
+
+Cada envio para a `main` gera uma versão em **Releases**: `.msi` para o PC e `.apk` para o Android.
+O Windows pode avisar que o programa é desconhecido, porque o instalador não tem assinatura paga.
+
+## Quando o YouTube mudar
+
+Se a busca ou as músicas pararem de funcionar, normalmente basta atualizar a versão do `NewPipeExtractor`
+em `desktop/build.gradle.kts` e `app/build.gradle.kts`.
+
+## Desenvolver
+
+- `comum/`: busca, fila, mixagem e tela, usados nos dois apps
+- `desktop/`: som e janela do PC
+- `app/`: som, notificação e serviço do Android
+
+Requer JDK 17 (e o Android SDK para o módulo `app`; use `FESTA_SO_PC=1` para ignorá-lo).
+
+    ./gradlew :desktop:run
+    ./gradlew :desktop:test                   # testes rápidos
+    FESTA_ONLINE=1 ./gradlew :desktop:test    # inclui busca, áudio e passagem reais, sem som
+
+`festa-mix.keystore` é uma chave só deste app, com senha padrão, para o Android aceitar atualizações.
+
+## Licença
+
+GPL-3.0, por usar o NewPipeExtractor. Uso pessoal: acessar o YouTube fora do app oficial contraria os termos do serviço.

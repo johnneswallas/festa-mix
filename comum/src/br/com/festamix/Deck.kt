@@ -1,0 +1,145 @@
+package br.com.festamix
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+
+enum class DeckStatus { EMPTY, LOADING, READY }
+
+/** Um toca-discos: uma saída de som e a música carregada nele. Use só na thread principal. */
+class Deck(
+    platform: Platform,
+    private val scope: CoroutineScope,
+    private val categories: () -> List<String>,
+    private val online: () -> Boolean,
+    private val onFailed: (Deck, Track) -> Unit,
+) {
+    var track by mutableStateOf<Track?>(null)
+        private set
+    var status by mutableStateOf(DeckStatus.EMPTY)
+        private set
+    var position by mutableLongStateOf(0L)
+        private set
+    var duration by mutableLongStateOf(0L)
+        private set
+    var segments: List<Segment> = emptyList()
+        private set
+    var start = 0L
+        private set
+    var end = 0L
+        private set
+
+    private var job: Job? = null
+    private var failures = 0
+    private var resumeAt: Long? = null
+
+    private val output = platform.newOutput(object : Output.Listener {
+        override fun onReady() { if (status == DeckStatus.LOADING) becomeReady() }
+
+        override fun onError(network: Boolean) {
+            val t = track ?: return
+            if (status == DeckStatus.READY) resumeAt = position
+            if (!network) failures++
+            if (failures >= MAX_FAILURES) onFailed(this@Deck, t) else fetch(t, 1_000L)
+        }
+    })
+
+    val canPlay get() = status == DeckStatus.READY && output.canPlay
+    val ended get() = status == DeckStatus.READY && output.ended
+    var started by mutableStateOf(false)
+        private set
+    private var gain = 1f
+
+    fun run(on: Boolean) { started = on; output.setPlaying(on) }
+
+    fun volume(v: Float) = output.setVolume(v * gain)
+
+    fun load(t: Track) {
+        clear()
+        track = t
+        duration = t.seconds.coerceAtLeast(0) * 1000
+        fetch(t, 0)
+    }
+
+    private fun fetch(t: Track, wait: Long) {
+        job?.cancel()
+        status = DeckStatus.LOADING
+        job = scope.launch {
+            delay(wait)
+            val cats = categories()
+            // Sem a marcação do SponsorBlock a música toca normalmente, só não pula nada.
+            val segs = async { withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, cats) }.getOrNull() } } }
+            var source: Source? = null
+            while (source == null) {
+                try {
+                    source = withContext(Dispatchers.IO) { YouTube.resolve(t.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Sem internet, espera voltar em vez de descartar a fila inteira.
+                    if (online() && e !is IOException) failures++
+                    if (failures >= MAX_FAILURES) { onFailed(this@Deck, t); return@launch }
+                    delay(2_000)
+                }
+            }
+            segments = MixPlan.merge(segs.await().orEmpty())
+            gain = source.gain
+            output.load(source, resumeAt ?: 0L)
+        }
+    }
+
+    private fun becomeReady() {
+        duration = output.duration.takeIf { it > 0 } ?: duration
+        val (s, e) = MixPlan.bounds(segments, duration)
+        start = s
+        end = e
+        status = DeckStatus.READY
+        val to = resumeAt ?: s
+        resumeAt = null
+        if (to > 0) output.seek(to)
+        position = to
+    }
+
+    /** Atualiza a posição e pula propaganda ou falação no meio da música. */
+    fun tick() {
+        if (status != DeckStatus.READY) return
+        position = output.position
+        if (position > 15_000) failures = 0
+        if (started) MixPlan.skipTarget(position, segments, start, end)?.let { seek(it) }
+    }
+
+    fun seek(ms: Long) {
+        if (status != DeckStatus.READY) return
+        output.seek(ms.coerceIn(0, duration))
+        position = ms
+    }
+
+    fun clear() {
+        job?.cancel()
+        track = null
+        status = DeckStatus.EMPTY
+        run(false)
+        output.stop()
+        gain = 1f
+        segments = emptyList()
+        position = 0
+        duration = 0
+        start = 0
+        end = 0
+        failures = 0
+        resumeAt = null
+    }
+
+    private companion object { const val MAX_FAILURES = 5 }
+}

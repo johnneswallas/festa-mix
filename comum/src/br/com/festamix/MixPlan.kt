@@ -1,0 +1,46 @@
+package br.com.festamix
+
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Trecho a pular, em milissegundos. */
+data class Segment(val start: Long, val end: Long)
+
+/** Contas da mixagem, sem dependência do Android (testadas em MixPlanTest). */
+object MixPlan {
+    private const val EDGE_MS = 3_000L
+    private const val MIN_MUSIC_MS = 30_000L
+
+    fun merge(segments: List<Segment>): List<Segment> {
+        val out = mutableListOf<Segment>()
+        for (s in segments.filter { it.end > it.start }.sortedBy { it.start }) {
+            val last = out.lastOrNull()
+            if (last != null && s.start <= last.end + 500) out[out.size - 1] = Segment(last.start, maxOf(last.end, s.end))
+            else out += s
+        }
+        return out
+    }
+
+    /** Onde a música começa e termina de verdade, sem intro falada e sem encerramento. */
+    fun bounds(merged: List<Segment>, duration: Long): Pair<Long, Long> {
+        val start = merged.firstOrNull()?.takeIf { it.start <= EDGE_MS }?.end ?: 0L
+        val end = merged.lastOrNull()?.takeIf { it.end >= duration - EDGE_MS }?.start ?: duration
+        // Marcação que não deixa quase nada da música é tratada como erro.
+        return if (end - start < minOf(MIN_MUSIC_MS, duration)) 0L to duration else start to end
+    }
+
+    /** Se [pos] está em um trecho a pular no meio da música, devolve para onde ir. */
+    fun skipTarget(pos: Long, merged: List<Segment>, start: Long, end: Long): Long? =
+        merged.firstOrNull { it.start >= start && it.end < end && pos >= it.start && pos < it.end - 300 }?.end
+
+    /** Volumes de A e B para a posição do crossfader (0 = só A, 1 = só B), com potência constante. */
+    fun gains(fader: Float): Pair<Float, Float> {
+        val x = fader.coerceIn(0f, 1f) * (PI / 2)
+        return cos(x).toFloat().coerceIn(0f, 1f) to sin(x).toFloat().coerceIn(0f, 1f)
+    }
+
+    /** Duração da passagem: nunca maior que 1/3 da música nem que o tempo que resta. */
+    fun fadeMs(wanted: Long, start: Long, end: Long, remaining: Long): Long =
+        minOf(wanted, (end - start) / 3, remaining).coerceAtLeast(500L)
+}
