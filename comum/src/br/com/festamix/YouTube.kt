@@ -4,6 +4,7 @@ import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
@@ -11,10 +12,12 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
+import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -54,10 +57,38 @@ object YouTube {
     fun search(query: String, songs: Boolean): List<Track> {
         val yt = ServiceList.YouTube
         val handler = yt.searchQHFactory.fromQuery(query, listOf(if (songs) "music_songs" else "videos"), "")
-        return SearchInfo.getInfo(yt, handler).relatedItems.filterIsInstance<StreamInfoItem>()
-            .filter { it.streamType == StreamType.VIDEO_STREAM || it.streamType == StreamType.AUDIO_STREAM }
-            .map { Track(yt.streamLHFactory.getId(it.url), it.name, it.uploaderName.orEmpty(), it.duration, cover(it.thumbnails.maxByOrNull { t -> t.height }?.url)) }
-            .distinctBy { it.id }
+        return tracks(SearchInfo.getInfo(yt, handler).relatedItems.filterIsInstance<StreamInfoItem>())
+    }
+
+    private fun tracks(items: List<StreamInfoItem>): List<Track> = items
+        .filter { it.streamType == StreamType.VIDEO_STREAM || it.streamType == StreamType.AUDIO_STREAM }
+        .map { Track(ServiceList.YouTube.streamLHFactory.getId(it.url), it.name, it.uploaderName.orEmpty(), it.duration, cover(it.thumbnails.maxByOrNull { t -> t.height }?.url)) }
+        .distinctBy { it.id }
+
+    fun track(id: String): Track {
+        val i = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$id")
+        return Track(id, i.name, i.uploaderName.orEmpty(), i.duration, cover(i.thumbnails.maxByOrNull { it.height }?.url))
+    }
+
+    /** Lê a playlist página por página, sem repetir música, até [max]. */
+    fun playlist(link: Link, max: Int = 500, onPage: (List<Track>) -> Unit) {
+        val yt = ServiceList.YouTube
+        val mix = link.list!!.startsWith("RD") && link.video != null
+        val url = if (mix) "https://www.youtube.com/watch?v=${link.video}&list=${link.list}" else "https://www.youtube.com/playlist?list=${link.list}"
+        // As "mix" do YouTube não têm fim: 50 já dão umas 3 horas.
+        val limit = if (mix) minOf(max, 50) else max
+        val info = PlaylistInfo.getInfo(yt, url)
+        val seen = HashSet<String>()
+        var items: List<StreamInfoItem> = info.relatedItems
+        var page = info.nextPage
+        while (true) {
+            val fresh = tracks(items).filter { seen.add(it.id) }
+            onPage(fresh.take(limit - (seen.size - fresh.size)))
+            if (seen.size >= limit || !Page.isValid(page) || (mix && fresh.isEmpty())) return
+            val more = PlaylistInfo.getMoreItems(yt, url, page)
+            items = more.items
+            page = more.nextPage
+        }
     }
 
     /** As capas do YouTube Music vêm minúsculas; o tamanho faz parte do endereço. */
@@ -101,6 +132,25 @@ object YouTube {
             else if (line.startsWith("http")) out += HlsPart(line.trim(), ms)
         }
         return out
+    }
+
+    fun download(url: String, to: File, onProgress: (Float) -> Unit) {
+        http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+            val total = r.body.contentLength()
+            to.outputStream().use { out ->
+                val input = r.body.byteStream()
+                val b = ByteArray(65_536)
+                var done = 0L
+                while (true) {
+                    val n = input.read(b)
+                    if (n < 0) break
+                    out.write(b, 0, n)
+                    done += n
+                    if (total > 0) onProgress(done.toFloat() / total)
+                }
+            }
+        }
     }
 
     fun get(url: String): String = bytes(url).decodeToString()

@@ -1,0 +1,6 @@
+- Músicas entram com 10 s já prontos, para não travar no começo.
+- Ajustes: início e fim de cada música, tempo da mixagem de 1 a 30 s e botão para voltar ao padrão.
+- Cole links do YouTube, inclusive playlists inteiras.
+- Equalizador com 9 opções prontas e as suas, e volume até 200%.
+- Botão para atualizar o app.
+- Ícone novo e tela de abertura.

@@ -22,12 +22,16 @@ object MixPlan {
         return out
     }
 
-    /** Onde a música começa e termina de verdade, sem intro falada e sem encerramento. */
-    fun bounds(merged: List<Segment>, duration: Long): Pair<Long, Long> {
-        val start = merged.firstOrNull()?.takeIf { it.start <= EDGE_MS }?.end ?: 0L
-        val end = merged.lastOrNull()?.takeIf { it.end >= duration - EDGE_MS }?.start ?: duration
-        // Marcação que não deixa quase nada da música é tratada como erro.
-        return if (end - start < minOf(MIN_MUSIC_MS, duration)) 0L to duration else start to end
+    /**
+     * Onde a música começa e termina: vale o maior corte entre a marcação do SponsorBlock
+     * e o escolhido nos ajustes ([startCut] e [endCut]).
+     */
+    fun bounds(merged: List<Segment>, duration: Long, startCut: Long = 0, endCut: Long = 0): Pair<Long, Long> {
+        val s = merged.firstOrNull()?.takeIf { it.start <= EDGE_MS }?.end ?: 0L
+        val e = merged.lastOrNull()?.takeIf { it.end >= duration - EDGE_MS }?.start ?: duration
+        // Do corte mais desejado ao menor: música curta ou marcação errada não pode sumir.
+        return listOf(maxOf(s, startCut) to minOf(e, duration - endCut), startCut to duration - endCut, s to e)
+            .firstOrNull { it.second - it.first >= MIN_MUSIC_MS } ?: (0L to duration)
     }
 
     /** Se [pos] está em um trecho a pular no meio da música, devolve para onde ir. */

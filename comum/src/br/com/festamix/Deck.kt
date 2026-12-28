@@ -23,13 +23,20 @@ class Deck(
     private val scope: CoroutineScope,
     private val categories: () -> List<String>,
     private val online: () -> Boolean,
+    private val cuts: () -> Pair<Long, Long>,
     private val onFailed: (Deck, Track) -> Unit,
 ) {
     var track by mutableStateOf<Track?>(null)
         private set
     var status by mutableStateOf(DeckStatus.EMPTY)
         private set
-    var position by mutableLongStateOf(0L)
+    var position = 0L
+        private set
+    /** Posição para a tela: muda duas vezes por segundo, para não redesenhar à toa. */
+    var shown by mutableLongStateOf(0L)
+        private set
+    /** Carregando ou ainda juntando áudio para poder entrar sem travar. */
+    var preparing by mutableStateOf(false)
         private set
     var duration by mutableLongStateOf(0L)
         private set
@@ -59,11 +66,9 @@ class Deck(
     val ended get() = status == DeckStatus.READY && output.ended
     var started by mutableStateOf(false)
         private set
-    private var gain = 1f
-
     fun run(on: Boolean) { started = on; output.setPlaying(on) }
 
-    fun volume(v: Float) = output.setVolume(v * gain)
+    fun volume(v: Float) = output.setVolume(v)
 
     fun load(t: Track) {
         clear()
@@ -94,27 +99,42 @@ class Deck(
                 }
             }
             segments = MixPlan.merge(segs.await().orEmpty())
-            gain = source.gain
             output.load(source, resumeAt ?: 0L)
         }
     }
 
     private fun becomeReady() {
         duration = output.duration.takeIf { it > 0 } ?: duration
-        val (s, e) = MixPlan.bounds(segments, duration)
-        start = s
-        end = e
         status = DeckStatus.READY
-        val to = resumeAt ?: s
+        cut()
+        val to = resumeAt ?: start
         resumeAt = null
         if (to > 0) output.seek(to)
         position = to
+        shown = to
+    }
+
+    private fun cut() {
+        val (from, until) = cuts()
+        val (s, e) = MixPlan.bounds(segments, duration, from, until)
+        start = s
+        end = e
+    }
+
+    /** Os cortes mudaram nos ajustes: quem ainda não tocou vai para o novo começo. */
+    fun recut() {
+        if (status != DeckStatus.READY) return
+        val old = start
+        cut()
+        if (!started && position == old && start != old) seek(start)
     }
 
     /** Atualiza a posição e pula propaganda ou falação no meio da música. */
     fun tick() {
+        preparing = status == DeckStatus.LOADING || (status == DeckStatus.READY && !output.canPlay && !output.ended)
         if (status != DeckStatus.READY) return
         position = output.position
+        if (position / 500 != shown / 500) shown = position
         if (position > 15_000) failures = 0
         if (started) MixPlan.skipTarget(position, segments, start, end)?.let { seek(it) }
     }
@@ -123,6 +143,7 @@ class Deck(
         if (status != DeckStatus.READY) return
         output.seek(ms.coerceIn(0, duration))
         position = ms
+        shown = ms
     }
 
     fun clear() {
@@ -131,9 +152,10 @@ class Deck(
         status = DeckStatus.EMPTY
         run(false)
         output.stop()
-        gain = 1f
         segments = emptyList()
         position = 0
+        shown = 0
+        preparing = false
         duration = 0
         start = 0
         end = 0

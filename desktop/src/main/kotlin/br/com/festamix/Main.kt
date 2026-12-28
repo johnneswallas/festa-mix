@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
@@ -17,12 +19,16 @@ import java.awt.Dimension
 import java.io.File
 import java.net.NetworkInterface
 import java.util.Properties
+import kotlin.system.exitProcess
 
-class PcPlatform(private val dir: File) : Platform {
+class PcPlatform(private val dir: File, val mixer: PcMixer = PcMixer()) : Platform {
+    override val version: String? = System.getProperty("jpackage.app-version")
+    override val installer = ".msi"
     private val file = File(dir, "festa.properties")
     private val values = Properties().apply { runCatching { file.reader().use { load(it) } } }
 
-    override fun newOutput(listener: Output.Listener): Output = PcOutput(listener)
+    override fun newOutput(listener: Output.Listener): Output = mixer.newOutput(listener)
+    override fun setSound(sound: Sound) { mixer.sound = sound }
     override fun read(key: String): String? = values.getProperty(key)
 
     override fun write(key: String, value: String) {
@@ -36,17 +42,32 @@ class PcPlatform(private val dir: File) : Platform {
 
     override fun beforePlay() = true
     override fun afterPause() = Unit
+    override fun downloads() = File(dir, "atualizacao")
+
+    /** Um processo à parte espera o app fechar, instala por cima e abre de novo. */
+    override fun install(file: File) {
+        val exe = System.getProperty("jpackage.app-path") ?: throw IllegalStateException("sem instalação")
+        ProcessBuilder("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", updateScript(ProcessHandle.current().pid(), file.path, exe)).start()
+        exitProcess(0)
+    }
+}
+
+fun updateScript(pid: Long, msi: String, exe: String): String {
+    fun q(s: String) = "'" + s.replace("'", "''") + "'"
+    return "Wait-Process -Id $pid -Timeout 30 -ErrorAction SilentlyContinue; Start-Sleep 1; " +
+        "Start-Process msiexec -ArgumentList ('/i \"' + ${q(msi)} + '\" /passive /norestart') -Wait; Start-Process -FilePath ${q(exe)}"
 }
 
 fun main() {
     YouTube.init()
     val base = System.getenv("FESTA_DADOS") ?: ((System.getenv("APPDATA") ?: System.getProperty("user.home")) + "/FestaMix")
     application {
-        val engine = remember { MixEngine(PcPlatform(File(base))) }
+        val engine = remember { MixEngine(PcPlatform(File(base))).also { it.updater.check(true) } }
+        val icon = remember { BitmapPainter(PcPlatform::class.java.getResourceAsStream("/icone.png")!!.use { it.readAllBytes().decodeToImageBitmap() }) }
         var closing by remember { mutableStateOf(false) }
         val state = rememberWindowState(width = 1240.dp, height = 780.dp, position = WindowPosition(Alignment.Center))
         // Fechar sem querer no meio da festa pararia a música.
-        Window({ if (engine.playing) closing = true else exitApplication() }, state, title = "Festa Mix") {
+        Window({ if (engine.playing) closing = true else exitApplication() }, state, title = "Festa Mix", icon = icon) {
             window.minimumSize = Dimension(420, 600)
             FestaApp(engine)
             if (closing) AlertDialog(

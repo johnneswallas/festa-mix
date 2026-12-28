@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
         val bar = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(bar, bar)
         if (savedInstanceState == null && Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (savedInstanceState == null) (application as App).engine.updater.check(true)
         setContent { FestaApp((application as App).engine, WindowInsets.isImeVisible) }
     }
 }

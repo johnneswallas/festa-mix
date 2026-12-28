@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,8 +31,11 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private val DeckA = Color(0xFFFF7A45)
 private val DeckB = Color(0xFF35C9C0)
@@ -47,10 +52,10 @@ private fun clock(ms: Long): String {
 
 /** Em janela larga (PC, tablet) o mixer e a fila ficam ao lado da busca; no celular, em abas. */
 @Composable
-fun FestaApp(engine: MixEngine, keyboardOpen: Boolean = false) = MaterialTheme(colorScheme = Colors) {
+fun FestaApp(engine: MixEngine, keyboardOpen: Boolean = false, firstTab: Int = 0) = MaterialTheme(colorScheme = Colors) {
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(engine.message) { engine.message?.let { snack.showSnackbar(it); engine.message = null } }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(firstTab) }
     var query by rememberSaveable { mutableStateOf("") }
     var songs by rememberSaveable { mutableStateOf(true) }
     val search = remember { SearchState() }
@@ -58,16 +63,17 @@ fun FestaApp(engine: MixEngine, keyboardOpen: Boolean = false) = MaterialTheme(c
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
         BoxWithConstraints(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
             val wide = maxWidth >= 840.dp
-            val names = if (wide) listOf("Buscar", "Ajustes") else listOf("Buscar", "Fila (${engine.queue.size})", "Ajustes")
+            val names = listOfNotNull("Buscar", if (wide) null else "Fila (${engine.queue.size})", "Equalizador", "Ajustes")
             val shown = tab.coerceAtMost(names.lastIndex)
             val panel: @Composable () -> Unit = {
                 PrimaryTabRow(shown, containerColor = MaterialTheme.colorScheme.background) {
-                    names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }, text = { Text(s) }) }
+                    names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }, text = { Text(s, maxLines = 1, softWrap = false, style = if (wide) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium) }) }
                 }
                 when {
                     shown == 0 -> SearchTab(engine, search, query, { query = it }, songs, { songs = it })
                     !wide && shown == 1 -> QueueTab(engine)
-                    else -> SettingsTab(engine.store)
+                    names[shown] == "Equalizador" -> SoundTab(engine.store)
+                    else -> SettingsTab(engine)
                 }
             }
             if (wide) Row(Modifier.fillMaxSize()) {
@@ -100,8 +106,11 @@ private fun Mixer(engine: MixEngine, cover: Dp) = Column(Modifier.padding(horizo
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Button({ if (engine.playing) engine.pause() else engine.play() }, Modifier.weight(1f)) { Text(if (engine.playing) "Pausar" else "Tocar") }
-        OutlinedButton(engine::mixNow, Modifier.weight(1f), enabled = !engine.mixing) { Text(if (engine.mixing) "Mixando…" else "Mixar agora") }
+        OutlinedButton(engine::mixNow, Modifier.weight(1f), enabled = !engine.mixing && !engine.waiting) {
+            Text(if (engine.mixing) "Mixando…" else if (engine.waiting) "Preparando…" else "Mixar agora")
+        }
     }
+    VolumeRow(engine.store)
 }
 
 @Composable
@@ -117,7 +126,7 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
     ) {
         val label = when {
             deck.track == null -> "Vazio"
-            deck.status == DeckStatus.LOADING -> "Carregando…"
+            deck.preparing -> "Carregando…"
             live -> if (engine.playing) "Tocando" else "Pausado"
             deck.started -> "Entrando"
             else -> "Próxima"
@@ -134,13 +143,13 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
         )
         Text(deck.track?.title ?: "Adicione uma música", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
         Slider(
-            drag ?: if (deck.duration > 0) (deck.position.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f,
+            drag ?: if (deck.duration > 0) (deck.shown.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f,
             { drag = it }, enabled = deck.status == DeckStatus.READY,
             onValueChangeFinished = { drag?.let { deck.seek((it * deck.duration).toLong()) }; drag = null },
             colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
             modifier = Modifier.height(32.dp).semantics { contentDescription = "Posição da música no deck ${"AB"[index]}" },
         )
-        Text("${clock(deck.position)} / ${clock(deck.duration)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${clock(deck.shown)} / ${clock(deck.duration)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -148,6 +157,7 @@ private class SearchState {
     var results by mutableStateOf<List<Track>>(emptyList())
     var busy by mutableStateOf(false)
     var note by mutableStateOf("Busque uma música, artista ou estilo.")
+    var ask by mutableStateOf<Link?>(null)
     var job: Job? = null
 }
 
@@ -155,8 +165,49 @@ private class SearchState {
 private fun SearchTab(engine: MixEngine, s: SearchState, query: String, onQuery: (String) -> Unit, songs: Boolean, onSongs: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
+    fun addPlaylist(link: Link) {
+        s.ask = null
+        s.job?.cancel()
+        s.job = scope.launch {
+            s.busy = true
+            s.results = emptyList()
+            var total = 0
+            try {
+                // Página por página: as primeiras músicas já entram enquanto o resto é lido.
+                val pages = Channel<List<Track>>(Channel.UNLIMITED)
+                launch(Dispatchers.IO) { try { YouTube.playlist(link) { pages.trySend(it); ensureActive() }; pages.close() } catch (e: Exception) { pages.close(e) } }
+                for (page in pages) { engine.addAll(page); total += page.size; s.note = "$total músicas na fila…" }
+                s.note = if (total == 0) "A playlist está vazia." else "$total músicas da playlist entraram na fila."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                s.note = if (total > 0) "A leitura parou no meio: $total músicas entraram na fila." else "Não consegui abrir a playlist. Ela pode ser privada, ou a internet falhou."
+            } finally { s.busy = false }
+        }
+    }
+    fun openVideo(id: String) {
+        s.ask = null
+        s.job?.cancel()
+        s.job = scope.launch {
+            s.busy = true
+            try { s.results = listOf(withContext(Dispatchers.IO) { YouTube.track(id) }) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { s.results = emptyList(); s.note = "Não consegui abrir esse link." }
+            finally { s.busy = false }
+        }
+    }
     fun go(onlySongs: Boolean) {
         if (query.isBlank()) return
+        val link = Link.parse(query)
+        if (link != null) {
+            when {
+                link.video != null && link.list != null -> s.ask = link
+                link.list != null -> addPlaylist(link)
+                link.video != null -> openVideo(link.video)
+                else -> { s.results = emptyList(); s.note = "Esse link não é de música nem de playlist." }
+            }
+            return
+        }
         s.job?.cancel()
         s.job = scope.launch {
             s.busy = true
@@ -171,9 +222,16 @@ private fun SearchTab(engine: MixEngine, s: SearchState, query: String, onQuery:
             } finally { s.busy = false }
         }
     }
+    s.ask?.let { link ->
+        AlertDialog(
+            { s.ask = null }, title = { Text("Esse link tem uma playlist") }, text = { Text("O que você quer adicionar?") },
+            confirmButton = { TextButton({ addPlaylist(link) }) { Text("Playlist inteira") } },
+            dismissButton = { TextButton({ openVideo(link.video!!) }) { Text("Só a música") } },
+        )
+    }
     Column(Modifier.padding(horizontal = 12.dp)) {
         OutlinedTextField(
-            query, onQuery, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Buscar no YouTube") },
+            query, onQuery, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Buscar ou colar link do YouTube") },
             trailingIcon = { TextButton({ focus.clearFocus(); go(songs) }) { Text("Buscar") } },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); go(songs) }),
         )
@@ -232,17 +290,92 @@ private fun Small(symbol: String, description: String, enabled: Boolean = true, 
     IconButton(onClick, Modifier.size(40.dp).semantics { contentDescription = description }, enabled) { Text(symbol) }
 
 @Composable
-private fun SettingsTab(store: Store) = Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-    Column {
-        Text("Tempo de passagem: ${store.fadeSeconds.toInt()} s")
-        Slider(store.fadeSeconds, { store.fade(it) }, valueRange = 2f..15f, steps = 12)
+private fun VolumeRow(store: Store) = Row(verticalAlignment = Alignment.CenterVertically) {
+    val v = store.sound.volume
+    Text("Volume ${(v * 100).roundToInt()}%", Modifier.width(104.dp), color = if (v > 1f) DeckA else Color.Unspecified, style = MaterialTheme.typography.labelLarge)
+    Slider(v, { store.volume((it * 20).roundToInt() / 20f) }, Modifier.weight(1f).height(36.dp).semantics { contentDescription = "Volume geral, de 0 a 200%" }, valueRange = 0f..2f)
+    TextButton({ store.volume(1f) }, enabled = v != 1f) { Text("100%") }
+}
+
+private fun hz(f: Int) = if (f >= 1000) "${f / 1000} kHz" else "$f Hz"
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SoundTab(store: Store) = Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+    var naming by remember { mutableStateOf<String?>(null) } // "" = salvar nova; senão, nome a trocar
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        (Sound.PRESETS.keys + store.custom.keys.sorted()).forEach { FilterChip(store.preset == it, { store.usePreset(it) }, { Text(it) }) }
     }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton({ naming = "" }) { Text("Salvar como…") }
+        if (store.preset in store.custom) {
+            TextButton({ naming = store.preset }) { Text("Renomear") }
+            TextButton({ store.deletePreset(store.preset) }) { Text("Apagar") }
+        }
+    }
+    Sound.FREQS.forEachIndexed { i, f ->
+        val db = store.sound.bands[i]
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(hz(f), Modifier.width(60.dp), style = MaterialTheme.typography.labelMedium)
+            Slider(db, { store.band(i, it.roundToInt().toFloat()) }, Modifier.weight(1f).height(36.dp).semantics { contentDescription = "Ganho em ${hz(f)}" }, valueRange = -Sound.MAX_DB..Sound.MAX_DB)
+            Text("${if (db > 0) "+" else ""}${db.roundToInt()} dB", Modifier.width(56.dp).padding(start = 8.dp), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+    Text(
+        "O volume geral fica no mixer. Acima de 100% o som é amplificado de verdade, e um limitador segura os picos para reduzir a distorção.",
+        Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    naming?.let { old ->
+        var name by remember { mutableStateOf(old) }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            { naming = null }, title = { Text(if (old.isEmpty()) "Salvar equalização" else "Renomear") },
+            text = { OutlinedTextField(name, { name = it; error = null }, singleLine = true, label = { Text("Nome") }, isError = error != null, supportingText = { error?.let { Text(it) } }) },
+            confirmButton = { TextButton({ error = if (old.isEmpty()) store.savePreset(name) else store.renamePreset(old, name); if (error == null) naming = null }) { Text("Salvar") } },
+            dismissButton = { TextButton({ naming = null }) { Text("Cancelar") } },
+        )
+    }
+}
+
+@Composable
+private fun Seconds(title: String, value: Float, range: ClosedFloatingPointRange<Float>, done: () -> Unit = {}, set: (Float) -> Unit) = Column {
+    Text("$title: ${value.roundToInt()} s")
+    Slider(value, { set(it.roundToInt().toFloat()) }, Modifier.height(36.dp).semantics { contentDescription = title }, valueRange = range, onValueChangeFinished = done)
+}
+
+@Composable
+private fun SettingsTab(engine: MixEngine) = Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val store = engine.store
+    Text("Mixagem", style = MaterialTheme.typography.titleMedium)
+    Seconds("Começar cada música em", store.startCut, 0f..60f, engine::recut, store::start)
+    Seconds("Terminar antes do fim", store.endCut, 0f..60f, engine::recut, store::end)
+    Seconds("Tempo da mixagem", store.fadeSeconds, 1f..30f, set = store::fade)
+    OutlinedButton({ store.resetMix(); engine.recut() }) { Text("Voltar ao padrão") }
+    HorizontalDivider()
     Option("Pular propaganda dentro do vídeo", "Patrocínios, autopromoção e pedidos de inscrição", store.skipAds, store::ads)
     Option("Ir direto à música", "Pula introdução, falação e encerramento", store.skipTalk, store::talk)
     Text(
-        "Os pulos usam marcações da comunidade SponsorBlock e só funcionam em vídeos já marcados. Mudanças valem para as próximas músicas carregadas.",
+        "Esses dois usam marcações da comunidade SponsorBlock, só funcionam em vídeos já marcados e valem para as próximas músicas carregadas.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    HorizontalDivider()
+    UpdateBox(engine)
+}
+
+@Composable
+private fun UpdateBox(engine: MixEngine) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val u = engine.updater
+    val r = u.found
+    Text("Atualização", style = MaterialTheme.typography.titleMedium)
+    Text("Versão instalada: ${engine.version ?: "desenvolvimento"}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (r == null) OutlinedButton({ u.check(false) }, enabled = !u.busy) { Text(if (u.busy) "Procurando…" else "Procurar atualização") }
+    else {
+        Text("Versão ${r.version} disponível", color = DeckB, fontWeight = FontWeight.SemiBold)
+        if (r.notes.isNotEmpty()) Text(r.notes, style = MaterialTheme.typography.bodySmall)
+        Button(u::install, enabled = !u.busy && !engine.playing) { Text(if (u.busy) "Baixando ${(u.progress * 100).toInt()}%" else "Atualizar") }
+        if (engine.playing) Text("Pause a música para atualizar.", style = MaterialTheme.typography.bodySmall)
+    }
+    if (u.status.isNotEmpty()) Text(u.status, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

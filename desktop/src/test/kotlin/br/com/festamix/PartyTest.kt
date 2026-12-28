@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -50,8 +51,8 @@ class PartyTest {
 
     @Test fun passaDeUmaMusicaParaOutraSemParar() {
         val dir = Files.createTempDirectory("festa").toFile()
-        val pc = PcPlatform(dir)
-        val engine = ui { MixEngine(object : Platform by pc { override fun newOutput(listener: Output.Listener) = PcOutput(listener, mute = true) }) }
+        val mixer = PcMixer(mute = true)
+        val engine = ui { MixEngine(PcPlatform(dir, mixer)) }
         val found = YouTube.search("sertanejo", true).take(4)
         ui { engine.store.fade(4f); found.take(3).forEach(engine::add); engine.play() }
         waitFor("primeira tocando", 25) { engine.decks[0].started && engine.decks[0].position > 500 && engine.decks[1].canPlay }
@@ -59,8 +60,8 @@ class PartyTest {
         assertEquals(listOf(found[2].id, found[3].id), ui { engine.queue.map { it.id } })
 
         System.getenv("FESTA_TELAS")?.let { out ->
-            for ((name, w, h) in listOf(Triple("pc", 1240, 780), Triple("celular", 400, 800))) ui {
-                ImageComposeScene(w, h, Density(1f)) { FestaApp(engine) }
+            for ((name, w, tab) in listOf(Triple("pc-equalizador", 1240, 1), Triple("pc-ajustes", 1240, 2), Triple("celular-equalizador", 400, 2))) ui {
+                ImageComposeScene(w, 780, Density(1f)) { FestaApp(engine, firstTab = tab) }
             }.let { scene ->
                 var img = ui { scene.render(0) }
                 for (i in 1..60) { Thread.sleep(40); img = ui { scene.render(i * 40_000_000L) } }
@@ -101,7 +102,18 @@ class PartyTest {
         assertEquals(still, ui { engine.current.position })
         ui { engine.play(); engine.mixNow() }
         waitFor("mixar agora", 15) { engine.current.track?.id == found[2].id }
-        assertEquals(listOf(found[2].id, found[3].id), Store(PcPlatform(dir)).loadQueue().map { it.id })
+        assertEquals(listOf(found[2].id, found[3].id), Store(PcPlatform(dir, mixer)).loadQueue().map { it.id })
+        // Ajustes: a próxima, ainda parada, vai na hora para o novo começo; e o equalizador salvo volta ao reabrir.
+        waitFor("quarta preparada", 25) { engine.next.canPlay }
+        ui { engine.store.start(12f); engine.store.end(5f); engine.recut() }
+        waitFor("novo começo pronto", 10) { engine.next.canPlay && engine.next.position in 12_000..12_050 }
+        assertTrue(ui { engine.current.end <= engine.current.duration - 5_000 })
+        ui { engine.store.usePreset("Festa"); engine.store.band(0, 9f); assertNull(engine.store.savePreset("Minha")); engine.store.volume(1.5f) }
+        val again = ui { Store(PcPlatform(dir, mixer)) }
+        assertEquals("Minha", again.preset); assertEquals(9f, again.sound.bands[0]); assertEquals(1.5f, again.sound.volume); assertEquals(12f, again.startCut)
+        ui { again.resetMix() }; assertEquals(0f, again.startCut)
+        println("FALHAS placa=${mixer.dry} deck=${mixer.starved}")
+        assertEquals(0, mixer.dry + mixer.starved)
         ui { engine.pause(); engine.decks.forEach { it.clear() } }
         dir.deleteRecursively()
     }

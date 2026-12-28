@@ -27,11 +27,12 @@ dependencies {
 
 compose.desktop.application {
     mainClass = "br.com.festamix.MainKt"
-    jvmArgs("-Xmx768m")
+    jvmArgs("-Xmx768m", "-splash:\$APPDIR/resources/abertura.png")
     nativeDistributions {
         targetFormats(TargetFormat.Msi)
         packageName = "Festa Mix"
-        packageVersion = "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "1"}"
+        packageVersion = "1.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        appResourcesRootDir.set(project.layout.projectDirectory.dir("recursos"))
         description = "Mixer de festa com busca no YouTube"
         modules("java.naming", "java.sql", "jdk.unsupported", "jdk.crypto.ec")
         windows {

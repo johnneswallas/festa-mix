@@ -12,7 +12,7 @@ android {
         targetSdk = 36
         // No GitHub cada compilação tem número maior, para o celular aceitar a atualização.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
-        versionName = "1.0.$versionCode"
+        versionName = "1.1.$versionCode"
     }
     signingConfigs {
         getByName("debug") { storeFile = rootProject.file("festa-mix.keystore") }

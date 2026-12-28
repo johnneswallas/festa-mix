@@ -21,9 +21,11 @@ import kotlin.math.abs
 class MixEngine(private val platform: Platform) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    val version get() = platform.version
     val store = Store(platform)
+    val updater = Updater(platform, scope)
     val queue = mutableStateListOf<Track>()
-    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, ::onFailed) }
+    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed) }
 
     var active by mutableIntStateOf(0)
         private set
@@ -32,6 +34,9 @@ class MixEngine(private val platform: Platform) {
     var playing by mutableStateOf(false)
         private set
     var mixing by mutableStateOf(false)
+        private set
+    /** Pediram para mixar antes de a próxima estar pronta: entra assim que der. */
+    var waiting by mutableStateOf(false)
         private set
     var message by mutableStateOf<String?>(null)
 
@@ -52,7 +57,7 @@ class MixEngine(private val platform: Platform) {
                 val now = System.nanoTime() / 1_000_000
                 tick(now - last)
                 last = now
-                delay(if (mixing || gliding || touching) 25L else if (playing) 100L else 400L)
+                delay(if (mixing || gliding || touching) 30L else if (playing) 100L else 400L)
             }
         }
     }
@@ -87,13 +92,13 @@ class MixEngine(private val platform: Platform) {
     /** Passa agora para a próxima música, com crossfade. */
     fun mixNow() {
         if (next.track == null) { message = "Não há próxima música na fila."; return }
-        if (!next.canPlay) { message = "A próxima música ainda está carregando."; return }
-        if (!playing || !current.canPlay) commit() else startMix()
+        if (!playing) commit() else if (next.canPlay) startMix() else waiting = true
     }
 
     private fun startMix() {
         val c = current
         mixMs = MixPlan.fadeMs((store.fadeSeconds * 1000).toLong(), c.start, c.end, c.duration - c.position)
+        waiting = false
         mixing = true
     }
 
@@ -107,6 +112,11 @@ class MixEngine(private val platform: Platform) {
     fun releaseFader() { touching = false }
 
     fun add(t: Track) { queue += t; changed() }
+
+    fun addAll(tracks: List<Track>) { queue += tracks; changed() }
+
+    /** Aplica na hora os cortes de início e fim escolhidos nos ajustes. */
+    fun recut() = decks.forEach { it.recut() }
 
     /** Toca logo depois da atual; a que estava preparada volta para o começo da fila. */
     fun addNext(t: Track) {
@@ -126,7 +136,7 @@ class MixEngine(private val platform: Platform) {
     }
 
     /** Tira a música preparada no deck que não está tocando. */
-    fun eject() { if (!next.started) { next.clear(); changed() } }
+    fun eject() { if (!next.started) { waiting = false; next.clear(); changed() } }
 
     fun clearQueue() { queue.clear(); store() }
 
@@ -146,6 +156,7 @@ class MixEngine(private val platform: Platform) {
         current.clear()
         active = 1 - active
         mixing = false
+        waiting = false
         gliding = true
         changed()
     }
@@ -182,6 +193,8 @@ class MixEngine(private val platform: Platform) {
         if (n.ended) { n.clear(); mixing = false; gliding = true; changed(); return }
         if (gliding) return
 
+        if (waiting && n.canPlay && !touching) startMix()
+        if (n.track == null) waiting = false
         if (!touching && !mixing && n.canPlay) {
             val fade = MixPlan.fadeMs((store.fadeSeconds * 1000).toLong(), c.start, c.end, Long.MAX_VALUE)
             if (c.canPlay && c.position >= c.end - fade) startMix()

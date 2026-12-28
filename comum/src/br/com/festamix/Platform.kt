@@ -1,24 +1,35 @@
 package br.com.festamix
 
+import java.io.File
+
 /** O que muda entre o PC e o Android. */
 interface Platform {
+    /** Versão instalada, como "1.1.7"; nula quando roda direto do código. */
+    val version: String?
+    /** Final do nome do instalador deste sistema: ".msi" ou ".apk". */
+    val installer: String
     fun newOutput(listener: Output.Listener): Output
+    fun setSound(sound: Sound)
     fun read(key: String): String?
     fun write(key: String, value: String)
     fun online(): Boolean
     /** Devolve false se o sistema não liberar o áudio agora. */
     fun beforePlay(): Boolean
     fun afterPause()
+    fun downloads(): File
+    /** Abre o instalador já conferido. No PC, o app fecha e reabre sozinho. */
+    fun install(file: File)
 }
 
 /** Saída de som de um deck. Chamadas e avisos acontecem na thread principal. */
 interface Output {
     interface Listener {
+        /** A duração já é conhecida; o áudio pode ainda estar sendo preparado (veja [canPlay]). */
         fun onReady()
         fun onError(network: Boolean)
     }
 
-    /** Há áudio pronto na posição atual. */
+    /** Há áudio suficiente pronto para tocar sem travar. */
     val canPlay: Boolean
     val ended: Boolean
     val position: Long

@@ -3,6 +3,7 @@ on:
   push: { branches: [main] }
   workflow_dispatch:
 permissions: { contents: write }
+concurrency: { group: compilar }
 jobs:
   pc:
     runs-on: windows-latest
@@ -13,6 +14,15 @@ jobs:
         with: { distribution: temurin, java-version: 17, cache: gradle }
       - run: ./gradlew :desktop:test :desktop:packageMsi
         shell: bash
+      - name: Atualizar da 1.0.1 para esta versão
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v1.0.1 --pattern '*.msi' --output antigo.msi
+          cp desktop/build/compose/binaries/main/msi/*.msi novo.msi
+          export FESTA_MSI_ANTIGO="$(cygpath -w "$PWD/antigo.msi")" FESTA_MSI_NOVO="$(cygpath -w "$PWD/novo.msi")"
+          ./gradlew :desktop:test --tests '*AtualizacaoTest' -i | grep -E 'ATUALIZOU|PASSED|FAILED|SKIPPED|Error|BUILD'
+          grep -q 'skipped="0" failures="0" errors="0"' desktop/build/test-results/test/TEST-br.com.festamix.AtualizacaoTest.xml
       - uses: actions/upload-artifact@v4
         with: { name: pc, path: desktop/build/compose/binaries/main/msi/*.msi, if-no-files-found: error }
   android:
@@ -29,7 +39,8 @@ jobs:
     needs: [pc, android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { merge-multiple: true }
-      - run: gh release create "v1.0.${{ github.run_number }}" *.msi *.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Festa Mix 1.0.${{ github.run_number }}" --notes "Instalador do PC (.msi) e do Android (.apk)."
+      - run: gh release create "v1.1.${{ github.run_number }}" *.msi *.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Festa Mix 1.1.${{ github.run_number }}" --notes-file NOVIDADES.md
         env: { GH_TOKEN: "${{ github.token }}" }

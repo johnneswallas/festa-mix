@@ -4,15 +4,18 @@ Mixer de festa para **PC (Windows)** e Android. Você busca músicas no YouTube,
 
 - Dois decks (A e B): enquanto um toca, o outro já deixa a próxima música carregada.
 - Adicione, reordene e remova músicas da fila com a festa rolando.
-- Passagem automática de 2 a 15 s, botão **Mixar agora** ou crossfader na mão.
+- Cole links de vídeos ou playlists inteiras (até 500 músicas).
+- Escolha onde cada música começa e termina. Passagem automática de 1 a 30 s, botão **Mixar agora** ou crossfader na mão.
 - Só áudio e capa, sem vídeo e sem anúncios. Não usa conta Google nem microG.
 - Pula patrocínio, introdução e falação marcados pela comunidade [SponsorBlock](https://sponsor.ajay.app).
+- Equalizador de 10 faixas com opções prontas e personalizadas, e volume até 200% com limitador.
 - Nivela o volume entre as músicas.
 - A fila fica salva se o app fechar.
 
 ## Baixar
 
 Cada envio para a `main` gera uma versão em **Releases**: `.msi` para o PC e `.apk` para o Android.
+Depois da primeira instalação, use **Ajustes > Procurar atualização**. O texto das novidades vem de `NOVIDADES.md`.
 O Windows pode avisar que o programa é desconhecido, porque o instalador não tem assinatura paga.
 
 ## Quando o YouTube mudar
