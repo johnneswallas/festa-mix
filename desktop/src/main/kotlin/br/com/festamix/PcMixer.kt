@@ -170,7 +170,7 @@ class PcMixer(private val mute: Boolean = false) {
         fun mixInto(mix: FloatArray): Boolean = synchronized(ring) {
             if (!isReady()) return false
             val n = minOf(BLOCK.toLong(), written - taken).toInt()
-            val to = out.level * source.gain
+            val to = out.level * if (sound.level) source.gain else 1f
             if (gain < 0) gain = to
             // O volume muda aos poucos dentro do bloco, para não estalar durante a passagem.
             val step = (to - gain) / BLOCK

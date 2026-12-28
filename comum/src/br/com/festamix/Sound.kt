@@ -6,12 +6,14 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.tanh
 
-/** Ajuste do som: ganho em dB de cada faixa e volume geral (1 = 100%, 2 = 200%). */
-data class Sound(val bands: List<Float> = FLAT, val volume: Float = 1f) {
+/** Ajuste do som: ganho em dB de cada faixa, volume geral (1 = 100%, 5 = 500%) e se nivela as músicas ([level]). */
+data class Sound(val bands: List<Float> = FLAT, val volume: Float = 1f, val level: Boolean = true) {
     companion object {
         val FREQS = listOf(31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000)
         const val MAX_DB = 12f
+        const val MAX_VOLUME = 5f
         val FLAT = List(FREQS.size) { 0f }
         const val NORMAL = "Normal"
 
@@ -72,17 +74,27 @@ class SoundChain(private val rate: Int, private val channels: Int) {
                 pcm[i * channels + c] = v
                 peak = maxOf(peak, abs(v))
             }
-            val need = if (peak > CEILING) CEILING / peak else 1f
+            // Acima de 100% deixa os picos passarem do teto e os arredonda: distorce um pouco, mas soa bem mais alto.
+            val drive = 1f + ((volume - 1f) * 0.5f).coerceIn(0f, 2f)
+            val need = if (peak > CEILING * drive) CEILING * drive / peak else 1f
             if (need <= target) { target = need; hold = look } else if (hold > 0) hold-- else target += (need - target) * release
             level += (target - level) * if (target < level) attack else 1f
             for (c in 0 until channels) {
                 val out = delay[at * channels + c] * level
                 delay[at * channels + c] = pcm[i * channels + c]
-                pcm[i * channels + c] = out.coerceIn(-1f, 1f)
+                pcm[i * channels + c] = if (drive > 1f) round(out) else out.coerceIn(-1f, 1f)
             }
             if (++at == look) at = 0
         }
         volume = sound.volume
+    }
+
+    /** Igual até 0,6; dali em diante a curva se aproxima de 1 sem quina. */
+    private fun round(x: Float): Float {
+        val a = abs(x)
+        if (a <= KNEE) return x
+        val y = KNEE + (1f - KNEE) * tanh((a - KNEE) / (1f - KNEE))
+        return if (x < 0) -y else y
     }
 
     private fun tune(db: List<Float>) {
@@ -100,5 +112,5 @@ class SoundChain(private val rate: Int, private val channels: Int) {
         return doubleArrayOf((1 + alpha * a) / a0, -2 * cos(w) / a0, (1 - alpha * a) / a0, -2 * cos(w) / a0, (1 - alpha / a) / a0)
     }
 
-    private companion object { const val CEILING = 0.97f }
+    private companion object { const val CEILING = 0.97f; const val KNEE = 0.6f }
 }

@@ -111,22 +111,54 @@ class MixEngine(private val platform: Platform) {
 
     fun releaseFader() { touching = false }
 
-    fun add(t: Track) { queue += t; changed() }
+    /** Música repetida esperando confirmação: pedir de novo enquanto o aviso está na tela repete mesmo. */
+    var again by mutableStateOf<String?>(null)
+        private set
 
-    fun addAll(tracks: List<Track>) { queue += tracks; changed() }
+    fun dismiss() { message = null; again = null }
+
+    /** Onde a música já está, ou null se não está em lugar nenhum. */
+    private fun where(id: String): String? = when (id) {
+        current.track?.id -> if (playing) "está tocando agora" else "já está no deck"
+        next.track?.id -> "já é a próxima"
+        else -> queue.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { "já está na fila, na posição ${it + 1}" }
+    }
+
+    private fun repeated(t: Track): Boolean {
+        val place = where(t.id)
+        if (place == null || again == t.id) { again = null; return false }
+        again = t.id
+        message = "\"${t.title}\" $place. Clique de novo para repetir."
+        return true
+    }
+
+    fun add(t: Track) { if (!repeated(t)) { queue += t.copy(); changed() } }
+
+    /** Acrescenta só as que ainda não estão na fila nem nos decks; devolve quantas entraram. */
+    fun addAll(tracks: List<Track>): Int {
+        val fresh = tracks.filter { where(it.id) == null }.distinctBy { it.id }
+        queue += fresh
+        changed()
+        return fresh.size
+    }
 
     /** Aplica na hora os cortes de início e fim escolhidos nos ajustes. */
     fun recut() = decks.forEach { it.recut() }
 
     /** Toca logo depois da atual; a que estava preparada volta para o começo da fila. */
     fun addNext(t: Track) {
+        val i = queue.indexOfFirst { it.id == t.id }
+        if (i >= 0 && t.id != next.track?.id && t.id != current.track?.id) promote(i) else if (!repeated(t)) cue(t.copy())
+    }
+
+    private fun cue(t: Track) {
         val cued = next.track
         if (cued == null || next.started) queue.add(0, t)
         else { queue.add(0, cued); next.load(t) }
         changed()
     }
 
-    fun promote(index: Int) { addNext(queue.removeAt(index)) }
+    fun promote(index: Int) { cue(queue.removeAt(index)) }
 
     fun removeAt(index: Int) { queue.removeAt(index); changed() }
 
@@ -134,6 +166,11 @@ class MixEngine(private val platform: Platform) {
         val to = index + by
         if (to in queue.indices) { queue.add(to, queue.removeAt(index)); store() }
     }
+
+    /** Enquanto arrasta: troca de lugar sem gravar a cada passo. [dropped] grava no fim. */
+    fun drag(from: Int, to: Int) { if (from in queue.indices && to in queue.indices) queue.add(to, queue.removeAt(from)) }
+
+    fun dropped() = store()
 
     /** Tira a música preparada no deck que não está tocando. */
     fun eject() { if (!next.started) { waiting = false; next.clear(); changed() } }

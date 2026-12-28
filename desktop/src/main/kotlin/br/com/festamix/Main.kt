@@ -64,12 +64,13 @@ fun main() {
     application {
         val engine = remember { MixEngine(PcPlatform(File(base))).also { it.updater.check(true) } }
         val icon = remember { BitmapPainter(PcPlatform::class.java.getResourceAsStream("/icone.png")!!.use { it.readAllBytes().decodeToImageBitmap() }) }
+        val keys = remember { KeyNav() }
         var closing by remember { mutableStateOf(false) }
         val state = rememberWindowState(width = 1240.dp, height = 780.dp, position = WindowPosition(Alignment.Center))
         // Fechar sem querer no meio da festa pararia a música.
-        Window({ if (engine.playing) closing = true else exitApplication() }, state, title = "Festa Mix", icon = icon) {
+        Window({ if (engine.playing) closing = true else exitApplication() }, state, title = "Festa Mix", icon = icon, onKeyEvent = keys::recover) {
             window.minimumSize = Dimension(420, 600)
-            FestaApp(engine)
+            FestaApp(engine, keys = keys)
             if (closing) AlertDialog(
                 { closing = false },
                 title = { Text("Parar a música e fechar?") },

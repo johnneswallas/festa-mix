@@ -39,7 +39,7 @@ class Store(private val platform: Platform) {
         }
     }
     var sound by mutableStateOf(
-        Sound(runCatching { bands(JSONArray(platform.read("bands"))) }.getOrNull() ?: Sound.FLAT, number("volume", 1f).coerceIn(0f, 2f)),
+        Sound(runCatching { bands(JSONArray(platform.read("bands"))) }.getOrNull() ?: Sound.FLAT, number("volume", 1f).coerceIn(0f, Sound.MAX_VOLUME), platform.read("level") != "false"),
     )
         private set
     /** Nome da equalização em uso; vazio enquanto há mudanças ainda não salvas. */
@@ -51,7 +51,9 @@ class Store(private val platform: Platform) {
     private fun bands(a: JSONArray): List<Float>? =
         if (a.length() == Sound.FREQS.size) List(a.length()) { a.getDouble(it).toFloat().coerceIn(-Sound.MAX_DB, Sound.MAX_DB) } else null
 
-    fun volume(v: Float) { sound = sound.copy(volume = v.coerceIn(0f, 2f)); platform.setSound(sound); save("volume", sound.volume) }
+    fun volume(v: Float) { sound = sound.copy(volume = v.coerceIn(0f, Sound.MAX_VOLUME)); platform.setSound(sound); save("volume", sound.volume) }
+
+    fun level(on: Boolean) { sound = sound.copy(level = on); platform.setSound(sound); save("level", on) }
 
     fun band(i: Int, db: Float) { useBands(sound.bands.toMutableList().also { it[i] = db }, "") }
 

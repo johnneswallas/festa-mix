@@ -27,12 +27,14 @@ class NovidadesTest {
         assertEquals(0.1f, tone(1_000, 0.1f, Sound()).first, 0.001f)
     }
 
-    @Test fun volume200DobraDeVerdadeSemEstourar() {
+    @Test fun volumeAmplificaDeVerdade() {
         assertEquals(0.4f, tone(1_000, 0.2f, Sound(volume = 2f)).first, 0.005f)
-        val (level, peak) = tone(1_000, 0.9f, Sound(volume = 2f))
-        assertTrue("pico $peak", peak <= 0.99f)
-        // Limitado, não cortado: continua uma onda limpa.
-        assertEquals(peak, level, 0.02f)
+        assertEquals("100% não muda o som", 0.9f, tone(1_000, 0.9f, Sound()).first, 0.01f)
+        var last = 0f
+        for (v in listOf(1f, 2f, 3f, 5f)) {
+            val (level, peak) = tone(1_000, 0.5f, Sound(volume = v))
+            assertTrue("$v: pico $peak", peak <= 1f); assertTrue("$v: $level depois de $last", level > last); last = level
+        }
     }
 
     @Test fun cortesDosAjustes() {

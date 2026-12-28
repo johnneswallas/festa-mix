@@ -1,6 +1,5 @@
-- Músicas entram com 10 s já prontos, para não travar no começo.
-- Ajustes: início e fim de cada música, tempo da mixagem de 1 a 30 s e botão para voltar ao padrão.
-- Cole links do YouTube, inclusive playlists inteiras.
-- Equalizador com 9 opções prontas e as suas, e volume até 200%.
-- Botão para atualizar o app.
-- Ícone novo e tela de abertura.
+- Volume de verdade: agora vai até 500% e passa do volume original da música. Fica na aba Equalizador.
+- Nova opção em Ajustes para ligar ou desligar o nivelamento de volume.
+- Fila numerada, e você muda a ordem arrastando.
+- Aviso na tela ao adicionar uma música repetida; clique de novo se quiser repetir. Playlists não trazem repetidas.
+- Setas do teclado e Enter funcionam no app todo, e a rodinha do mouse ajusta volume e equalizador.

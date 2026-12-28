@@ -23,7 +23,12 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.pow
 
-data class Track(val id: String, val title: String, val artist: String, val seconds: Long, val thumb: String?)
+data class Track(val id: String, val title: String, val artist: String, val seconds: Long, val thumb: String?) {
+    /** Diferencia duas entradas da mesma música na fila; copy() gera outra. */
+    val uid: Long = uids.incrementAndGet()
+
+    private companion object { val uids = java.util.concurrent.atomic.AtomicLong() }
+}
 
 /** [gain] nivela o volume entre músicas, a partir do volume que o próprio YouTube informa. */
 class Source(val url: String, val hls: Boolean, val gain: Float = 1f)

@@ -8,8 +8,9 @@ Mixer de festa para **PC (Windows)** e Android. Você busca músicas no YouTube,
 - Escolha onde cada música começa e termina. Passagem automática de 1 a 30 s, botão **Mixar agora** ou crossfader na mão.
 - Só áudio e capa, sem vídeo e sem anúncios. Não usa conta Google nem microG.
 - Pula patrocínio, introdução e falação marcados pela comunidade [SponsorBlock](https://sponsor.ajay.app).
-- Equalizador de 10 faixas com opções prontas e personalizadas, e volume até 200% com limitador.
-- Nivela o volume entre as músicas.
+- Equalizador de 10 faixas com opções prontas e personalizadas, e volume até 500%.
+- Nivela o volume entre as músicas (opcional).
+- No PC, funciona também com as setas do teclado, Enter e a rodinha do mouse.
 - A fila fica salva se o app fechar.
 
 ## Baixar

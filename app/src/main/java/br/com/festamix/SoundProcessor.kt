@@ -27,9 +27,10 @@ class SoundProcessor(private val sound: () -> Sound) : BaseAudioProcessor() {
         val n = inputBuffer.remaining() / 2
         if (n == 0) return
         if (pcm.size < n) pcm = FloatArray(n)
-        val g = gain / 32768f
+        val now = sound()
+        val g = (if (now.level) gain else 1f) / 32768f
         for (i in 0 until n) pcm[i] = inputBuffer.short * g
-        chain?.process(pcm, n / channels, sound())
+        chain?.process(pcm, n / channels, now)
         val out = replaceOutputBuffer(n * 2)
         for (i in 0 until n) out.putShort((pcm[i] * 32767f).toInt().toShort())
         out.flip()

@@ -2,31 +2,53 @@ package br.com.festamix
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,17 +73,88 @@ private fun clock(ms: Long): String {
 }
 
 /** Em janela larga (PC, tablet) o mixer e a fila ficam ao lado da busca; no celular, em abas. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FestaApp(engine: MixEngine, keyboardOpen: Boolean = false, firstTab: Int = 0) = MaterialTheme(colorScheme = Colors) {
+fun FestaApp(engine: MixEngine, keyboardOpen: Boolean = false, firstTab: Int = 0, keys: KeyNav? = null) = MaterialTheme(colorScheme = Colors) {
+    // Realce forte no item escolhido, para quem navega pelas setas.
+    CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(rippleAlpha = RippleAlpha(0.16f, 0.45f, 0.08f, 0.12f))) { FestaScreen(engine, keyboardOpen, firstTab, keys) }
+}
+
+/** Setas e Enter no PC. Nulo no celular. */
+class KeyNav {
+    internal val search = FocusRequester()
+
+    /** Nada estava selecionado: a primeira seta seleciona a busca. */
+    fun recover(e: KeyEvent): Boolean {
+        if (e.type != KeyEventType.KeyDown || e.key !in ARROWS) return false
+        return runCatching { search.requestFocus() }.isSuccess
+    }
+
+    internal companion object { val ARROWS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight) }
+}
+
+private fun Modifier.arrows(focus: FocusManager) = this
+    .onPreviewKeyEvent {
+        when {
+            it.type != KeyEventType.KeyDown -> false
+            it.key == Key.DirectionUp -> { focus.moveFocus(FocusDirection.Up); true }
+            it.key == Key.DirectionDown -> { focus.moveFocus(FocusDirection.Down); true }
+            else -> false
+        }
+    }
+    // Esquerda e direita só mudam de item se um controle ou o texto não as usou antes.
+    .onKeyEvent {
+        when {
+            it.type != KeyEventType.KeyDown -> false
+            it.key == Key.DirectionLeft -> focus.moveFocus(FocusDirection.Left)
+            it.key == Key.DirectionRight -> focus.moveFocus(FocusDirection.Right)
+            else -> false
+        }
+    }
+
+/** Controle deslizante que também responde às setas e, com [wheel], à rodinha do mouse. */
+@Composable
+private fun Adjust(
+    value: Float, onChange: (Float) -> Unit, range: ClosedFloatingPointRange<Float>, step: Float, label: String,
+    modifier: Modifier = Modifier, onDone: () -> Unit = {}, enabled: Boolean = true, wheel: Boolean = false, colors: SliderColors = SliderDefaults.colors(),
+) {
+    var focused by remember { mutableStateOf(false) }
+    val move by rememberUpdatedState { up: Boolean -> onChange((value + if (up) step else -step).coerceIn(range)); onDone() }
+    Slider(
+        value, onChange, enabled = enabled, valueRange = range, onValueChangeFinished = onDone, colors = colors,
+        modifier = modifier.semantics { contentDescription = label }
+            .onFocusChanged { focused = it.hasFocus }
+            .border(2.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
+            .onPreviewKeyEvent {
+                val side = it.key == Key.DirectionLeft || it.key == Key.DirectionRight
+                if (side && enabled && it.type == KeyEventType.KeyDown) move(it.key == Key.DirectionRight)
+                side
+            }
+            .then(if (!wheel) Modifier else Modifier.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        val y = if (e.type == PointerEventType.Scroll) e.changes.first().scrollDelta.y else 0f
+                        if (y != 0f) { move(y < 0); e.changes.forEach { it.consume() } }
+                    }
+                }
+            }),
+    )
+}
+
+@Composable
+private fun FestaScreen(engine: MixEngine, keyboardOpen: Boolean, firstTab: Int, keys: KeyNav?) {
+    val focus = LocalFocusManager.current
+    LaunchedEffect(keys) { if (keys != null && firstTab == 0) runCatching { keys.search.requestFocus() } }
     val snack = remember { SnackbarHostState() }
-    LaunchedEffect(engine.message) { engine.message?.let { snack.showSnackbar(it); engine.message = null } }
+    LaunchedEffect(engine.message) { engine.message?.let { snack.showSnackbar(it); engine.dismiss() } }
     var tab by rememberSaveable { mutableIntStateOf(firstTab) }
     var query by rememberSaveable { mutableStateOf("") }
     var songs by rememberSaveable { mutableStateOf(true) }
     val search = remember { SearchState() }
 
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
-        BoxWithConstraints(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
+        BoxWithConstraints((if (keys != null) Modifier.arrows(focus) else Modifier).padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
             val wide = maxWidth >= 840.dp
             val names = listOfNotNull("Buscar", if (wide) null else "Fila (${engine.queue.size})", "Equalizador", "Ajustes")
             val shown = tab.coerceAtMost(names.lastIndex)
@@ -70,14 +163,14 @@ fun FestaApp(engine: MixEngine, keyboardOpen: Boolean = false, firstTab: Int = 0
                     names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }, text = { Text(s, maxLines = 1, softWrap = false, style = if (wide) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium) }) }
                 }
                 when {
-                    shown == 0 -> SearchTab(engine, search, query, { query = it }, songs, { songs = it })
-                    !wide && shown == 1 -> QueueTab(engine)
+                    shown == 0 -> SearchTab(engine, search, keys, query, { query = it }, songs, { songs = it })
+                    !wide && shown == 1 -> QueueTab(engine, false, keys != null)
                     names[shown] == "Equalizador" -> SoundTab(engine.store)
                     else -> SettingsTab(engine)
                 }
             }
             if (wide) Row(Modifier.fillMaxSize()) {
-                Column(Modifier.weight(1.15f).fillMaxHeight()) { Mixer(engine, 150.dp); QueueTab(engine) }
+                Column(Modifier.weight(1.15f).fillMaxHeight()) { Mixer(engine, 150.dp); QueueTab(engine, true, keys != null) }
                 VerticalDivider()
                 Column(Modifier.weight(1f).fillMaxHeight()) { panel() }
             } else Column(Modifier.fillMaxSize()) {
@@ -97,9 +190,8 @@ private fun Mixer(engine: MixEngine, cover: Dp) = Column(Modifier.padding(horizo
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("A", color = DeckA, fontWeight = FontWeight.Bold)
-        Slider(
-            engine.fader, engine::dragFader, onValueChangeFinished = engine::releaseFader,
-            modifier = Modifier.weight(1f).padding(horizontal = 10.dp).semantics { contentDescription = "Crossfader entre os decks A e B" },
+        Adjust(
+            engine.fader, engine::dragFader, 0f..1f, 0.05f, "Crossfader entre os decks A e B", Modifier.weight(1f).padding(horizontal = 10.dp), engine::releaseFader,
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = DeckB, inactiveTrackColor = DeckA),
         )
         Text("B", color = DeckB, fontWeight = FontWeight.Bold)
@@ -110,7 +202,6 @@ private fun Mixer(engine: MixEngine, cover: Dp) = Column(Modifier.padding(horizo
             Text(if (engine.mixing) "Mixando…" else if (engine.waiting) "Preparando…" else "Mixar agora")
         }
     }
-    VolumeRow(engine.store)
 }
 
 @Composable
@@ -142,12 +233,11 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
             modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().height(cover).clip(RoundedCornerShape(8.dp)).background(Color(0xFF15121C)),
         )
         Text(deck.track?.title ?: "Adicione uma música", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-        Slider(
+        Adjust(
             drag ?: if (deck.duration > 0) (deck.shown.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f,
-            { drag = it }, enabled = deck.status == DeckStatus.READY,
-            onValueChangeFinished = { drag?.let { deck.seek((it * deck.duration).toLong()) }; drag = null },
+            { drag = it }, 0f..1f, if (deck.duration > 0) (5_000f / deck.duration).coerceAtMost(1f) else 0f, "Posição da música no deck ${"AB"[index]}",
+            Modifier.height(32.dp), { drag?.let { deck.seek((it * deck.duration).toLong()) }; drag = null }, deck.status == DeckStatus.READY,
             colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
-            modifier = Modifier.height(32.dp).semantics { contentDescription = "Posição da música no deck ${"AB"[index]}" },
         )
         Text("${clock(deck.shown)} / ${clock(deck.duration)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -162,7 +252,7 @@ private class SearchState {
 }
 
 @Composable
-private fun SearchTab(engine: MixEngine, s: SearchState, query: String, onQuery: (String) -> Unit, songs: Boolean, onSongs: (Boolean) -> Unit) {
+private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, query: String, onQuery: (String) -> Unit, songs: Boolean, onSongs: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     fun addPlaylist(link: Link) {
@@ -172,12 +262,14 @@ private fun SearchTab(engine: MixEngine, s: SearchState, query: String, onQuery:
             s.busy = true
             s.results = emptyList()
             var total = 0
+            var repeated = 0
             try {
                 // Página por página: as primeiras músicas já entram enquanto o resto é lido.
                 val pages = Channel<List<Track>>(Channel.UNLIMITED)
                 launch(Dispatchers.IO) { try { YouTube.playlist(link) { pages.trySend(it); ensureActive() }; pages.close() } catch (e: Exception) { pages.close(e) } }
-                for (page in pages) { engine.addAll(page); total += page.size; s.note = "$total músicas na fila…" }
-                s.note = if (total == 0) "A playlist está vazia." else "$total músicas da playlist entraram na fila."
+                for (page in pages) { val n = engine.addAll(page); total += n; repeated += page.size - n; s.note = "$total músicas na fila…" }
+                val skipped = if (repeated > 0) " $repeated já estavam lá e ficaram de fora." else ""
+                s.note = if (total + repeated == 0) "A playlist está vazia." else "$total músicas da playlist entraram na fila.$skipped"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -231,9 +323,9 @@ private fun SearchTab(engine: MixEngine, s: SearchState, query: String, onQuery:
     }
     Column(Modifier.padding(horizontal = 12.dp)) {
         OutlinedTextField(
-            query, onQuery, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Buscar ou colar link do YouTube") },
-            trailingIcon = { TextButton({ focus.clearFocus(); go(songs) }) { Text("Buscar") } },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); go(songs) }),
+            query, onQuery, (if (keys != null) Modifier.focusRequester(keys.search) else Modifier).fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Buscar ou colar link do YouTube") },
+            trailingIcon = { TextButton({ if (keys == null) focus.clearFocus(); go(songs) }) { Text("Buscar") } },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { if (keys == null) focus.clearFocus(); go(songs) }),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(songs, { onSongs(true); go(true) }, { Text("Músicas") })
@@ -246,7 +338,11 @@ private fun SearchTab(engine: MixEngine, s: SearchState, query: String, onQuery:
                 val queued = engine.queue.any { it.id == t.id } || engine.decks.any { it.track?.id == t.id }
                 TrackRow(t) {
                     TextButton({ engine.addNext(t) }) { Text("Próxima") }
-                    FilledTonalButton({ engine.add(t) }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(if (queued) "Na fila +" else "+ Fila") }
+                    val asking = engine.again == t.id
+                    FilledTonalButton(
+                        { engine.add(t) }, contentPadding = PaddingValues(horizontal = 12.dp),
+                        colors = if (asking) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                    ) { Text(if (asking) "Repetir?" else if (queued) "✓ Na fila" else "+ Fila") }
                 }
             }
         }
@@ -254,7 +350,8 @@ private fun SearchTab(engine: MixEngine, s: SearchState, query: String, onQuery:
 }
 
 @Composable
-private fun TrackRow(t: Track, actions: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun TrackRow(t: Track, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (number != null) Text("$number", Modifier.width(34.dp).padding(end = 8.dp), textAlign = TextAlign.End, maxLines = 1, softWrap = false, color = DeckA, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
     AsyncImage(t.thumb, null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
         Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -263,24 +360,75 @@ private fun TrackRow(t: Track, actions: @Composable RowScope.() -> Unit) = Row(M
     actions()
 }
 
+/** Arrastar para mudar a ordem. As músicas são achadas pelo uid, porque a fila anda sozinha durante a festa. */
+private class DragState(val engine: MixEngine, val list: LazyListState) {
+    var uid by mutableStateOf<Long?>(null)
+    var dy by mutableFloatStateOf(0f)
+
+    fun by(delta: Float) { dy += delta; settle() }
+
+    fun settle() {
+        val from = engine.queue.indexOfFirst { it.uid == uid }
+        val rows = list.layoutInfo.visibleItemsInfo.filter { it.key is Long }
+        val me = rows.firstOrNull { it.key == uid } ?: return
+        // A tela ainda não mostrou a última troca: espera, para não trocar duas vezes.
+        if (from < 0 || me.index - HEADER != from) return
+        val middle = me.offset + dy + me.size / 2
+        val over = rows.firstOrNull { it.key != uid && middle > it.offset && middle < it.offset + it.size } ?: return
+        // Sem isto a lista rola junto quando a primeira linha visível muda.
+        val first = list.firstVisibleItemIndex
+        if (me.index == first || over.index == first) list.requestScrollToItem(first, list.firstVisibleItemScrollOffset)
+        engine.drag(from, over.index - HEADER)
+        dy += me.offset - if (over.index > me.index) over.offset + over.size - me.size else over.offset
+    }
+
+    fun end() { if (uid != null) engine.dropped(); uid = null; dy = 0f }
+
+    /** Perto da borda, a lista rola enquanto a pessoa segura. */
+    suspend fun edges() {
+        while (uid != null) {
+            withFrameNanos { }
+            val info = list.layoutInfo
+            val me = info.visibleItemsInfo.firstOrNull { it.key == uid } ?: if (engine.queue.none { it.uid == uid }) { uid = null; break } else continue
+            val top = me.offset + dy
+            val step = if (top < info.viewportStartOffset) -10f else if (top + me.size > info.viewportEndOffset) 10f else 0f
+            if (step != 0f) by(list.scrollBy(step))
+        }
+    }
+
+    companion object { const val HEADER = 1 }
+}
+
 @Composable
-private fun QueueTab(engine: MixEngine) = LazyColumn(contentPadding = PaddingValues(12.dp)) {
-    if (engine.queue.isEmpty()) {
-        item { Text("A fila está vazia. As músicas dos decks A e B não aparecem aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    } else {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${engine.queue.size} na fila · ${clock(engine.queue.sumOf { it.seconds.coerceAtLeast(0) } * 1000)}", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
+    val list = rememberLazyListState()
+    val drag = remember { DragState(engine, list) }
+    LaunchedEffect(drag.uid) { drag.edges() }
+    LazyColumn(state = list, contentPadding = PaddingValues(12.dp)) {
+        item(key = "topo") {
+            if (engine.queue.isEmpty()) Text("A fila está vazia. As músicas dos decks A e B não aparecem aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${engine.queue.size} na fila · ${clock(engine.queue.sumOf { it.seconds.coerceAtLeast(0) } * 1000)} · arraste para mudar a ordem", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 TextButton(engine::clearQueue) { Text("Limpar") }
             }
         }
-    }
-    itemsIndexed(engine.queue) { i, t ->
-        TrackRow(t) {
-            Small("▲", "Subir ${t.title}", i > 0) { engine.move(i, -1) }
-            Small("▼", "Descer ${t.title}", i < engine.queue.lastIndex) { engine.move(i, 1) }
-            Small("1º", "Tocar ${t.title} em seguida") { engine.promote(i) }
-            Small("✕", "Remover ${t.title}") { engine.removeAt(i) }
+        itemsIndexed(engine.queue, key = { _, t -> t.uid }) { i, t ->
+            val held = drag.uid == t.uid
+            val grip = Modifier.pointerInput(t.uid) {
+                detectDragGestures({ drag.dy = 0f; drag.uid = t.uid }, drag::end, drag::end) { c, d -> c.consume(); drag.by(d.y) }
+            }
+            // Com o mouse, arrasta pela linha toda; no toque, só pela alça, para a lista poder rolar.
+            TrackRow(
+                t, (if (held) Modifier.zIndex(1f).graphicsLayer { translationY = drag.dy }.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant) else Modifier).then(if (mouse) grip else Modifier), i + 1,
+            ) {
+                if (wide) {
+                    Small("▲", "Subir ${t.title}", i > 0) { engine.move(i, -1) }
+                    Small("▼", "Descer ${t.title}", i < engine.queue.lastIndex) { engine.move(i, 1) }
+                }
+                TextButton({ engine.promote(i) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Próxima", style = MaterialTheme.typography.labelMedium) }
+                Small("✕", "Remover ${t.title}") { engine.removeAt(i) }
+                Text("≡", (if (mouse) Modifier else grip).padding(horizontal = 8.dp, vertical = 6.dp).semantics { contentDescription = "Arrastar ${t.title}" }, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -293,7 +441,7 @@ private fun Small(symbol: String, description: String, enabled: Boolean = true, 
 private fun VolumeRow(store: Store) = Row(verticalAlignment = Alignment.CenterVertically) {
     val v = store.sound.volume
     Text("Volume ${(v * 100).roundToInt()}%", Modifier.width(104.dp), color = if (v > 1f) DeckA else Color.Unspecified, style = MaterialTheme.typography.labelLarge)
-    Slider(v, { store.volume((it * 20).roundToInt() / 20f) }, Modifier.weight(1f).height(36.dp).semantics { contentDescription = "Volume geral, de 0 a 200%" }, valueRange = 0f..2f)
+    Adjust(v, { store.volume((it * 20).roundToInt() / 20f) }, 0f..Sound.MAX_VOLUME, 0.1f, "Volume geral, de 0 a 500%", Modifier.weight(1f).height(36.dp), wheel = true)
     TextButton({ store.volume(1f) }, enabled = v != 1f) { Text("100%") }
 }
 
@@ -313,16 +461,17 @@ private fun SoundTab(store: Store) = Column(Modifier.verticalScroll(rememberScro
             TextButton({ store.deletePreset(store.preset) }) { Text("Apagar") }
         }
     }
+    VolumeRow(store)
     Sound.FREQS.forEachIndexed { i, f ->
         val db = store.sound.bands[i]
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(hz(f), Modifier.width(60.dp), style = MaterialTheme.typography.labelMedium)
-            Slider(db, { store.band(i, it.roundToInt().toFloat()) }, Modifier.weight(1f).height(36.dp).semantics { contentDescription = "Ganho em ${hz(f)}" }, valueRange = -Sound.MAX_DB..Sound.MAX_DB)
+            Adjust(db, { store.band(i, it.roundToInt().toFloat()) }, -Sound.MAX_DB..Sound.MAX_DB, 1f, "Ganho em ${hz(f)}", Modifier.weight(1f).height(36.dp), wheel = true)
             Text("${if (db > 0) "+" else ""}${db.roundToInt()} dB", Modifier.width(56.dp).padding(start = 8.dp), style = MaterialTheme.typography.labelMedium)
         }
     }
     Text(
-        "O volume geral fica no mixer. Acima de 100% o som é amplificado de verdade, e um limitador segura os picos para reduzir a distorção.",
+        "Acima de 100% o som é amplificado de verdade, até 500%. Quanto mais alto, mais distorce.\nNo PC: setas para escolher e ajustar, Enter para confirmar, ou a rodinha do mouse sobre o controle.",
         Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     naming?.let { old ->
@@ -340,7 +489,7 @@ private fun SoundTab(store: Store) = Column(Modifier.verticalScroll(rememberScro
 @Composable
 private fun Seconds(title: String, value: Float, range: ClosedFloatingPointRange<Float>, done: () -> Unit = {}, set: (Float) -> Unit) = Column {
     Text("$title: ${value.roundToInt()} s")
-    Slider(value, { set(it.roundToInt().toFloat()) }, Modifier.height(36.dp).semantics { contentDescription = title }, valueRange = range, onValueChangeFinished = done)
+    Adjust(value, { set(it.roundToInt().toFloat()) }, range, 1f, title, Modifier.height(36.dp), done)
 }
 
 @Composable
@@ -352,10 +501,11 @@ private fun SettingsTab(engine: MixEngine) = Column(Modifier.verticalScroll(reme
     Seconds("Tempo da mixagem", store.fadeSeconds, 1f..30f, set = store::fade)
     OutlinedButton({ store.resetMix(); engine.recut() }) { Text("Voltar ao padrão") }
     HorizontalDivider()
+    Option("Nivelar o volume das músicas", "Deixa todas na mesma altura. Desligado, cada uma toca no volume original, em geral mais alto", store.sound.level, store::level)
     Option("Pular propaganda dentro do vídeo", "Patrocínios, autopromoção e pedidos de inscrição", store.skipAds, store::ads)
     Option("Ir direto à música", "Pula introdução, falação e encerramento", store.skipTalk, store::talk)
     Text(
-        "Esses dois usam marcações da comunidade SponsorBlock, só funcionam em vídeos já marcados e valem para as próximas músicas carregadas.",
+        "Os dois pulos usam marcações da comunidade SponsorBlock, só funcionam em vídeos já marcados e valem para as próximas músicas carregadas.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     HorizontalDivider()
