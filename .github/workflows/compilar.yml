@@ -42,5 +42,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { merge-multiple: true }
-      - run: gh release create "v1.1.${{ github.run_number }}" *.msi *.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Festa Mix 1.1.${{ github.run_number }}" --notes-file NOVIDADES.md
+      - run: python3 .github/versao.py "1.1.${{ github.run_number }}" "${{ github.repository }}" NOVIDADES.md *.msi *.apk
+      - run: gh release create "v1.1.${{ github.run_number }}" *.msi *.apk versao.json --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Festa Mix 1.1.${{ github.run_number }}" --notes-file NOVIDADES.md
         env: { GH_TOKEN: "${{ github.token }}" }
+      - name: Conferir o que o app vai ler
+        run: |
+          base="https://github.com/${{ github.repository }}/releases/latest/download"
+          curl -sfL --retry 5 --retry-all-errors "$base/versao.json" -o lido.json
+          cmp lido.json versao.json
+          for u in $(jq -r '.assets[].browser_download_url' lido.json); do
+            curl -sfL --retry 3 "$u" | sha256sum | cut -d' ' -f1 | xargs -I{} grep -q "sha256:{}" lido.json
+          done

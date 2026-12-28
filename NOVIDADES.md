@@ -5,3 +5,4 @@
 - Celular: a música continua tocando com a câmera aberta. Dá para desligar em Ajustes.
 - PC: ao clicar em um controle ou botão, as setas do teclado seguem a partir dele.
 - Tela mais limpa, sem os textos de explicação.
+- Corrigido: "Procurar atualização" dizia que não havia internet quando o GitHub limitava as consultas da rede.

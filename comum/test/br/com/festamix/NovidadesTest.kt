@@ -67,6 +67,15 @@ class NovidadesTest {
         assertNull("sem SHA-256 não instala", Updater.parse(j.replace("sha256:bb", ""), ".msi"))
     }
 
+    @Test fun atualizacaoUsaAReserva() {
+        val dir = java.nio.file.Files.createTempDirectory("versao").toFile()
+        val good = java.io.File(dir, "versao.json").apply { writeText("""{"tag_name":"v1.1.9","body":"Oi","assets":[{"name":"a.apk","digest":"sha256:aa","browser_download_url":"u"}]}""") }
+        val missing = java.io.File(dir, "nada.json").toURI().toString()
+        assertEquals("1.1.9", Updater.latest(listOf(missing, good.toURI().toString()), ".apk")!!.version)
+        assertEquals(404, assertThrows(HttpError::class.java) { Updater.latest(listOf(missing), ".apk") }.code)
+        dir.deleteRecursively()
+    }
+
     @Test fun lePlaylistGrande() {
         assumeTrue(System.getenv("FESTA_ONLINE") == "1")
         YouTube.init()

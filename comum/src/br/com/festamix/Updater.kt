@@ -16,7 +16,7 @@ import java.security.MessageDigest
 class Release(val version: String, val notes: String, val url: String, val sha256: String)
 
 /** Atualização pelo GitHub Releases. */
-class Updater(private val platform: Platform, private val scope: CoroutineScope, private val api: String = API) {
+class Updater(private val platform: Platform, private val scope: CoroutineScope, private val sources: List<String> = SOURCES) {
     var found by mutableStateOf<Release?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -31,7 +31,7 @@ class Updater(private val platform: Platform, private val scope: CoroutineScope,
         val mine = platform.version
         if (mine == null) { if (!quiet) status = "Rodando direto do código: sem versão instalada."; return@work }
         try {
-            val r = withContext(Dispatchers.IO) { parse(YouTube.get(api), platform.installer) }
+            val r = withContext(Dispatchers.IO) { latest(sources, platform.installer) }
             found = r?.takeIf { newer(it.version, mine) }
             val tried = platform.read("updating").orEmpty()
             platform.write("updating", "")
@@ -43,7 +43,11 @@ class Updater(private val platform: Platform, private val scope: CoroutineScope,
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!quiet) status = "Não consegui consultar o GitHub. Confira a internet."
+            if (!quiet) status = when ((e as? HttpError)?.code) {
+                403, 429 -> "O GitHub limitou as consultas desta rede. Tente de novo em até 1 hora."
+                null -> "Não consegui consultar o GitHub. Confira a internet."
+                else -> "O GitHub não respondeu direito. Tente de novo daqui a pouco."
+            }
         }
     }
 
@@ -78,7 +82,18 @@ class Updater(private val platform: Platform, private val scope: CoroutineScope,
     }
 
     companion object {
-        const val API = "https://api.github.com/repos/johnneswallas/festa-mix/releases/latest"
+        /** O arquivo da versão não tem limite de acessos; a API aceita só 60 consultas por hora por rede e fica de reserva. */
+        val SOURCES = listOf(
+            "https://github.com/johnneswallas/festa-mix/releases/latest/download/versao.json",
+            "https://api.github.com/repos/johnneswallas/festa-mix/releases/latest",
+        )
+
+        /** Usa a primeira fonte que responder. */
+        fun latest(sources: List<String>, suffix: String): Release? {
+            var error: Exception? = null
+            for (s in sources) try { return parse(YouTube.get(s), suffix) } catch (e: Exception) { error = e }
+            throw error!!
+        }
 
         /** Só aceita instalador com o SHA-256 informado pelo GitHub. */
         fun parse(json: String, suffix: String): Release? {
