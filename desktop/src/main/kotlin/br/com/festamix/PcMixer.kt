@@ -30,9 +30,15 @@ class PcMixer(private val mute: Boolean = false) {
     private val ids = AtomicLong()
     @Volatile private var line: SourceDataLine? = null
     @Volatile private var flush = false
+    @Volatile private var on = false
+    @Volatile private var reopen = false
+    /** Quantas vezes trocou de saída de som. */
+    @Volatile var switches = 0
+        private set
 
     init {
         thread(isDaemon = true, name = "tocar", priority = Thread.MAX_PRIORITY) { playLoop() }
+        thread(isDaemon = true, name = "vigiar saida") { watchLoop() }
         thread(isDaemon = true, name = "decodificar", priority = Thread.NORM_PRIORITY + 1) { decodeLoop() }
     }
 
@@ -40,13 +46,46 @@ class PcMixer(private val mute: Boolean = false) {
 
     private fun queued() = line?.let { (it.bufferSize - it.available()) / 4 } ?: 0
 
+    /** Fecha a saída atual; a thread de tocar abre a nova e segue do mesmo ponto. */
+    internal fun switchOutput() {
+        reopen = true
+        switches++
+        // Fechar por fora solta uma escrita presa em um aparelho que sumiu.
+        runCatching { line?.close() }
+    }
+
+    /** Percebe fone colocado ou retirado, troca de saída no Windows e saída travada. */
+    private fun watchLoop() {
+        val device = try { DefaultDevice() } catch (e: Throwable) { null }
+        // Reserva, se o Windows não responder: a lista de aparelhos muda quando um entra ou sai.
+        fun now(): Any? = if (device != null) device.id() else AudioSystem.getMixerInfo().map { it.name }
+        var last = runCatching { now() }.getOrNull()
+        var frame = -1L
+        var stuck = 0
+        while (true) {
+            Thread.sleep(500)
+            try {
+                val id = now()
+                // Sem nenhuma saída por um instante durante a troca: espera a próxima aparecer.
+                if (id != null && id != last) { last = id; stuck = 0; switchOutput(); continue }
+                val l = line
+                val at = if (on && l != null) l.longFramePosition else -1L
+                stuck = if (at >= 0 && at == frame) stuck + 1 else 0
+                frame = at
+                if (stuck >= 3) { stuck = 0; switchOutput() }
+            } catch (e: Exception) {
+                stuck = 0
+            }
+        }
+    }
+
     private fun playLoop() {
         val chain = SoundChain(RATE, 2)
         val mix = FloatArray(BLOCK * 2)
         val out = ByteArray(BLOCK * 4)
         val format = AudioFormat(RATE.toFloat(), 16, 2, true, false)
-        var on = false
         while (true) try {
+            if (reopen) { reopen = false; runCatching { line?.close() }; line = null; on = false }
             val live = voices.filter { it.playing }
             if (live.isEmpty()) {
                 if (on) { line?.stop(); on = false }
@@ -81,7 +120,7 @@ class PcMixer(private val mute: Boolean = false) {
             runCatching { line?.close() }
             line = null
             on = false
-            Thread.sleep(1_000)
+            Thread.sleep(300)
         }
     }
 

@@ -18,6 +18,7 @@ dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("org.json:json:20250517")
+    implementation("net.java.dev.jna:jna:5.19.1")
     implementation("com.tianscar.javasound:javasound-aac:0.9.8")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
@@ -34,7 +35,7 @@ compose.desktop.application {
         packageVersion = "1.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
         appResourcesRootDir.set(project.layout.projectDirectory.dir("recursos"))
         description = "Mixer de festa com busca no YouTube"
-        modules("java.naming", "java.sql", "jdk.unsupported", "jdk.crypto.ec")
+        modules("java.logging", "java.naming", "java.sql", "jdk.unsupported", "jdk.crypto.ec")
         windows {
             iconFile.set(project.file("icone.ico"))
             perUserInstall = true

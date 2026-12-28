@@ -1,4 +1,2 @@
-- Corrigido o botão Atualizar, que falhava quando o nome do usuário do Windows tinha espaço.
-- Bolinhas na barra da música mostram onde ela começa e onde vai terminar com os cortes: amarela é corte da comunidade, branca é dos seus ajustes.
-- Trechos pulados no meio aparecem marcados em amarelo.
-- O deck mostra o tempo em que a música vai sair.
+- Corrigido: colocar ou tirar o fone com o app aberto fazia o som parar. Agora a música passa sozinha para a nova saída.
+- O app abre com o tamanho, a posição e o formato em que você deixou a janela.

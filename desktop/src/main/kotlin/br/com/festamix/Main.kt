@@ -3,10 +3,12 @@ package br.com.festamix
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -14,8 +16,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
-import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.ui.window.WindowState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import java.awt.Dimension
+import java.awt.GraphicsEnvironment
 import java.io.File
 import java.net.NetworkInterface
 import java.util.Base64
@@ -65,14 +70,30 @@ fun main() {
     YouTube.init()
     val base = System.getenv("FESTA_DADOS") ?: ((System.getenv("APPDATA") ?: System.getProperty("user.home")) + "/FestaMix")
     application {
-        val engine = remember { MixEngine(PcPlatform(File(base))).also { it.updater.check(true) } }
+        val platform = remember { PcPlatform(File(base)) }
+        val engine = remember { MixEngine(platform).also { it.updater.check(true) } }
         val icon = remember { BitmapPainter(PcPlatform::class.java.getResourceAsStream("/icone.png")!!.use { it.readAllBytes().decodeToImageBitmap() }) }
         val keys = remember { KeyNav() }
         var closing by remember { mutableStateOf(false) }
-        val state = rememberWindowState(width = 1240.dp, height = 780.dp, position = WindowPosition(Alignment.Center))
+        val state = remember {
+            WindowMemory.parse(platform.read("window"))?.state()
+                ?: GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds.let {
+                    // Cabe na tela, descontada a barra de tarefas.
+                    WindowState(width = minOf(1240, it.width).dp, height = minOf(780, it.height).dp, position = WindowPosition(Alignment.Center))
+                }
+        }
+        LaunchedEffect(state) {
+            var last = WindowMemory.parse(platform.read("window"))
+            // Espera parar de arrastar para não gravar a cada pixel.
+            snapshotFlow { Triple(state.size, state.position, state.placement) }.collectLatest {
+                delay(400)
+                val now = WindowMemory.of(state, last)
+                if (now != null && now != last) { last = now; platform.write("window", now.text()) }
+            }
+        }
         // Fechar sem querer no meio da festa pararia a música.
         Window({ if (engine.playing) closing = true else exitApplication() }, state, title = "Festa Mix", icon = icon, onKeyEvent = keys::recover) {
-            window.minimumSize = Dimension(420, 600)
+            window.minimumSize = Dimension(WindowMemory.MIN_WIDTH, WindowMemory.MIN_HEIGHT)
             FestaApp(engine, keys = keys)
             if (closing) AlertDialog(
                 { closing = false },

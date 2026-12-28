@@ -97,6 +97,15 @@ class PartyTest {
         println("RELOGIO 3000ms -> ${walked}ms")
         assertTrue(walked in 2_700..3_300)
 
+        // Fone colocado e retirado: a saída é trocada com a música tocando.
+        assertTrue("saída padrão", DefaultDevice().id()!!.isNotEmpty())
+        assertEquals("trocou sem motivo", 0, mixer.switches)
+        val held = ui { engine.current.position }
+        repeat(3) { mixer.switchOutput(); Thread.sleep(1_000) }
+        val gone = ui { engine.current.position } - held
+        println("SAIDA 3 trocas em 3000ms -> musica andou ${gone}ms")
+        assertTrue("$gone", gone in 2_000..4_200)
+
         ui { engine.pause() }; Thread.sleep(300)
         val still = ui { engine.current.position }; Thread.sleep(500)
         assertEquals(still, ui { engine.current.position })
