@@ -1,5 +1,4 @@
-- Volume de verdade: agora vai até 500% e passa do volume original da música. Fica na aba Equalizador.
-- Nova opção em Ajustes para ligar ou desligar o nivelamento de volume.
-- Fila numerada, e você muda a ordem arrastando.
-- Aviso na tela ao adicionar uma música repetida; clique de novo se quiser repetir. Playlists não trazem repetidas.
-- Setas do teclado e Enter funcionam no app todo, e a rodinha do mouse ajusta volume e equalizador.
+- Corrigido o botão Atualizar, que falhava quando o nome do usuário do Windows tinha espaço.
+- Bolinhas na barra da música mostram onde ela começa e onde vai terminar com os cortes: amarela é corte da comunidade, branca é dos seus ajustes.
+- Trechos pulados no meio aparecem marcados em amarelo.
+- O deck mostra o tempo em que a música vai sair.

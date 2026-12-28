@@ -18,6 +18,15 @@ class MixPlanTest {
     @Test fun ignoraMarcacaoQueApagaAMusica() =
         assertEquals(0L to dur, MixPlan.bounds(listOf(Segment(0, 195_000)), dur))
 
+    @Test fun marcaDeOndeVeioCadaCorte() {
+        val m = listOf(Segment(0, 12_000), Segment(60_000, 70_000), Segment(190_000, dur))
+        fun marks(a: Long, b: Long) = MixPlan.bounds(m, dur, a, b).let { (s, e) -> MixPlan.marks(m, dur, s, e, a, b) }
+        // Meu começo (20 s) corta mais; o fim da comunidade (3:10) vem antes do meu (3:15).
+        assertEquals(Marks(Mark(20_000, false), Mark(190_000, true), listOf(Segment(60_000, 70_000))), marks(20_000, 5_000))
+        assertEquals(Marks(Mark(12_000, true), Mark(170_000, false), listOf(Segment(60_000, 70_000))), marks(0, 30_000))
+        assertEquals(Marks(), MixPlan.marks(emptyList(), dur, 0, dur, 0, 0))
+    }
+
     @Test fun pulaPropagandaNoMeio() {
         val m = listOf(Segment(60_000, 90_000))
         assertNull(MixPlan.skipTarget(59_900, m, 0, dur))

@@ -47,6 +47,9 @@ class Deck(
     var end = 0L
         private set
 
+    var marks by mutableStateOf(Marks())
+        private set
+
     private var job: Job? = null
     private var failures = 0
     private var resumeAt: Long? = null
@@ -119,6 +122,7 @@ class Deck(
         val (s, e) = MixPlan.bounds(segments, duration, from, until)
         start = s
         end = e
+        marks = MixPlan.marks(segments, duration, s, e, from, until)
     }
 
     /** Os cortes mudaram nos ajustes: quem ainda não tocou vai para o novo começo. */
@@ -153,6 +157,7 @@ class Deck(
         run(false)
         output.stop()
         segments = emptyList()
+        marks = Marks()
         position = 0
         shown = 0
         preparing = false

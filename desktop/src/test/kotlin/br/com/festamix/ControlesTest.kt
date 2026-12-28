@@ -56,6 +56,25 @@ class ControlesTest {
         ui { scene.close(); engine.decks.forEach { it.clear() } }
     }
 
+    @Test fun bolinhasDosCortes() {
+        assumeTrue(System.getenv("FESTA_ONLINE") == "1"); YouTube.init()
+        val cats = listOf("sponsor", "selfpromo", "interaction", "music_offtopic", "intro", "outro")
+        val cut = listOf("kJQP7kiw5Fk", "fJ9rUzIMcZQ", "9bZkp7q19f0", "JGwWNGJdvx8", "hT_nvWreIhg", "OPf0YbXqDm0")
+            .associateWith { YouTube.segments(it, cats) }.filterValues { it.isNotEmpty() }
+        println("CORTES " + cut.map { (k, v) -> "$k ${v.map { "${it.start / 1000}-${it.end / 1000}" }}" })
+        val ids = cut.keys.take(2); assertEquals(2, ids.size)
+        val engine = ui { MixEngine(PcPlatform(Files.createTempDirectory("festa").toFile(), PcMixer(mute = true))) }
+        ui { engine.store.end(40f); engine.addAll(ids.map(YouTube::track)) }
+        val scene = ui { ImageComposeScene(1240, 600, Density(1f)) { FestaApp(engine) } }
+        var t = 0L
+        while (!ui { engine.decks.all { it.canPlay } } && t < 500) { ui { scene.render(t++ * 50_000_000) }; Thread.sleep(50) }
+        repeat(20) { ui { scene.render(t++ * 50_000_000) }; Thread.sleep(30) }
+        println("CORTES " + ui { engine.decks.map { it.marks } })
+        System.getenv("FESTA_TELAS")?.let { File(it, "cortes.png").writeBytes(ui { scene.render(t * 50_000_000) }.encodeToData()!!.bytes) }
+        assertTrue(ui { engine.decks.all { it.marks.end != null && it.end == it.marks.end!!.ms } })
+        ui { scene.close(); engine.decks.forEach { it.clear() } }
+    }
+
     @Test fun setasEEnterControlamOApp() {
         assumeTrue(System.getenv("FESTA_ONLINE") == "1")
         val engine = ui { MixEngine(PcPlatform(Files.createTempDirectory("festa").toFile(), PcMixer(mute = true))) }

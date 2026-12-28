@@ -18,6 +18,7 @@ import androidx.compose.ui.window.rememberWindowState
 import java.awt.Dimension
 import java.io.File
 import java.net.NetworkInterface
+import java.util.Base64
 import java.util.Properties
 import kotlin.system.exitProcess
 
@@ -47,15 +48,17 @@ class PcPlatform(private val dir: File, val mixer: PcMixer = PcMixer()) : Platfo
     /** Um processo à parte espera o app fechar, instala por cima e abre de novo. */
     override fun install(file: File) {
         val exe = System.getProperty("jpackage.app-path") ?: throw IllegalStateException("sem instalação")
-        ProcessBuilder("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", updateScript(ProcessHandle.current().pid(), file.path, exe)).start()
+        ProcessBuilder(updateCommand(ProcessHandle.current().pid(), file.absolutePath, exe)).start()
         exitProcess(0)
     }
 }
 
-fun updateScript(pid: Long, msi: String, exe: String): String {
+/** O script vai codificado: como texto comum, as aspas se perdem e caminhos com espaço quebram. */
+fun updateCommand(pid: Long, msi: String, exe: String): List<String> {
     fun q(s: String) = "'" + s.replace("'", "''") + "'"
-    return "Wait-Process -Id $pid -Timeout 30 -ErrorAction SilentlyContinue; Start-Sleep 1; " +
+    val script = "\$ProgressPreference = 'SilentlyContinue'; Wait-Process -Id $pid -Timeout 30 -ErrorAction SilentlyContinue; Start-Sleep 1; " +
         "Start-Process msiexec -ArgumentList ('/i \"' + ${q(msi)} + '\" /passive /norestart') -Wait; Start-Process -FilePath ${q(exe)}"
+    return listOf("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_16LE)))
 }
 
 fun main() {

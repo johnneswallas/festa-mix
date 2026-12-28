@@ -1,5 +1,6 @@
 package br.com.festamix
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -27,6 +28,7 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -61,6 +63,8 @@ import kotlin.math.roundToInt
 
 private val DeckA = Color(0xFFFF7A45)
 private val DeckB = Color(0xFF35C9C0)
+private val CommunityCut = Color(0xFFFFD54A)
+private val MyCut = Color(0xFFFFFFFF)
 private val Colors = darkColorScheme(
     primary = DeckA, onPrimary = Color(0xFF2A0F04), secondary = DeckB,
     background = Color(0xFF15121C), surface = Color(0xFF15121C), surfaceVariant = Color(0xFF241F2F),
@@ -233,13 +237,34 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
             modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().height(cover).clip(RoundedCornerShape(8.dp)).background(Color(0xFF15121C)),
         )
         Text(deck.track?.title ?: "Adicione uma música", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-        Adjust(
-            drag ?: if (deck.duration > 0) (deck.shown.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f,
-            { drag = it }, 0f..1f, if (deck.duration > 0) (5_000f / deck.duration).coerceAtMost(1f) else 0f, "Posição da música no deck ${"AB"[index]}",
-            Modifier.height(32.dp), { drag?.let { deck.seek((it * deck.duration).toLong()) }; drag = null }, deck.status == DeckStatus.READY,
-            colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
-        )
-        Text("${clock(deck.shown)} / ${clock(deck.duration)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box {
+            Adjust(
+                drag ?: if (deck.duration > 0) (deck.shown.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f,
+                { drag = it }, 0f..1f, if (deck.duration > 0) (5_000f / deck.duration).coerceAtMost(1f) else 0f, "Posição da música no deck ${"AB"[index]}",
+                Modifier.height(32.dp), { drag?.let { deck.seek((it * deck.duration).toLong()) }; drag = null }, deck.status == DeckStatus.READY,
+                colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
+            )
+            CutMarks(deck.marks, deck.duration, Modifier.matchParentSize())
+        }
+        Text("${clock(deck.shown)} / ${clock(deck.duration)}${deck.marks.end?.let { " · sai em ${clock(it.ms)}" } ?: ""}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Bolinhas onde a música começa e termina, e faixa escura nos trechos pulados no meio. Só desenho: não recebe clique. */
+@Composable
+private fun CutMarks(marks: Marks, duration: Long, modifier: Modifier) = Canvas(modifier) {
+    if (duration <= 0) return@Canvas
+    val inset = 2.dp.toPx()
+    fun x(ms: Long) = inset + (size.width - 2 * inset) * (ms.toFloat() / duration).coerceIn(0f, 1f)
+    val y = size.height / 2
+    marks.skips.forEach {
+        drawLine(Color(0xFF15121C), Offset(x(it.start), y), Offset(maxOf(x(it.end), x(it.start) + 2.dp.toPx()), y), 16.dp.toPx())
+        drawLine(CommunityCut, Offset(x(it.start), y), Offset(maxOf(x(it.end), x(it.start) + 2.dp.toPx()), y), 4.dp.toPx())
+    }
+    listOfNotNull(marks.start, marks.end).forEach {
+        val at = Offset(x(it.ms), y)
+        drawCircle(Color(0xFF15121C), 6.5.dp.toPx(), at)
+        drawCircle(if (it.community) CommunityCut else MyCut, 4.5.dp.toPx(), at)
     }
 }
 
@@ -505,7 +530,8 @@ private fun SettingsTab(engine: MixEngine) = Column(Modifier.verticalScroll(reme
     Option("Pular propaganda dentro do vídeo", "Patrocínios, autopromoção e pedidos de inscrição", store.skipAds, store::ads)
     Option("Ir direto à música", "Pula introdução, falação e encerramento", store.skipTalk, store::talk)
     Text(
-        "Os dois pulos usam marcações da comunidade SponsorBlock, só funcionam em vídeos já marcados e valem para as próximas músicas carregadas.",
+        "Na barra da música, as bolinhas mostram onde ela começa e termina: amarela é corte da comunidade; branca, dos seus ajustes. Vale o que cortar mais.\n" +
+            "Os dois pulos usam marcações da comunidade SponsorBlock, só funcionam em vídeos já marcados e valem para as próximas músicas carregadas.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     HorizontalDivider()

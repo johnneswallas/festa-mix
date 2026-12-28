@@ -33,7 +33,13 @@ class Updater(private val platform: Platform, private val scope: CoroutineScope,
         try {
             val r = withContext(Dispatchers.IO) { parse(YouTube.get(api), platform.installer) }
             found = r?.takeIf { newer(it.version, mine) }
-            status = if (found == null && !quiet) "Você já tem a versão mais nova." else ""
+            val tried = platform.read("updating").orEmpty()
+            platform.write("updating", "")
+            status = when {
+                found == null -> if (quiet) "" else "Você já tem a versão mais nova."
+                tried.isNotEmpty() && newer(tried, mine) -> "A última atualização não foi concluída. Tente de novo ou baixe em github.com/johnneswallas/festa-mix/releases"
+                else -> ""
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -52,6 +58,7 @@ class Updater(private val platform: Platform, private val scope: CoroutineScope,
                     if (sha256(f) != r.sha256) { f.delete(); throw IllegalStateException("arquivo") }
                     f
                 }
+                platform.write("updating", r.version)
                 platform.install(file)
                 status = "Instalador aberto."
             } catch (e: CancellationException) {

@@ -7,6 +7,12 @@ import kotlin.math.sin
 /** Trecho a pular, em milissegundos. */
 data class Segment(val start: Long, val end: Long)
 
+/** Cortes para mostrar na barra da música. [start] e [end] são nulos quando não há corte naquela ponta. */
+data class Marks(val start: Mark? = null, val end: Mark? = null, val skips: List<Segment> = emptyList())
+
+/** [community]: veio do SponsorBlock; senão, dos ajustes da pessoa. */
+data class Mark(val ms: Long, val community: Boolean)
+
 /** Contas da mixagem, sem dependência do Android (testadas em MixPlanTest). */
 object MixPlan {
     private const val EDGE_MS = 3_000L
@@ -33,6 +39,12 @@ object MixPlan {
         return listOf(maxOf(s, startCut) to minOf(e, duration - endCut), startCut to duration - endCut, s to e)
             .firstOrNull { it.second - it.first >= MIN_MUSIC_MS } ?: (0L to duration)
     }
+
+    fun marks(merged: List<Segment>, duration: Long, start: Long, end: Long, startCut: Long, endCut: Long) = Marks(
+        if (start > 0) Mark(start, start != startCut) else null,
+        if (end < duration) Mark(end, end != duration - endCut) else null,
+        merged.filter { it.start >= start && it.end < end },
+    )
 
     /** Se [pos] está em um trecho a pular no meio da música, devolve para onde ir. */
     fun skipTarget(pos: Long, merged: List<Segment>, start: Long, end: Long): Long? =
