@@ -5,7 +5,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Trecho a pular, em milissegundos. */
-data class Segment(val start: Long, val end: Long)
+data class Segment(val start: Long, val end: Long, val category: String = "")
 
 /** Cortes para mostrar na barra da música. [start] e [end] são nulos quando não há corte naquela ponta. */
 data class Marks(val start: Mark? = null, val end: Mark? = null, val skips: List<Segment> = emptyList())

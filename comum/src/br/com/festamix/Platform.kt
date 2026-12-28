@@ -17,6 +17,10 @@ interface Platform {
     fun beforePlay(): Boolean
     fun afterPause()
     fun downloads(): File
+    /** Pasta das playlists salvas e das músicas offline. */
+    fun data(): File
+    /** Este sistema pausa um app quando outro usa o som (Android). */
+    val othersPause: Boolean
     /** Abre o instalador já conferido. No PC, o app fecha e reabre sozinho. */
     fun install(file: File)
 }

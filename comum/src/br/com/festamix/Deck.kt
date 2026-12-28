@@ -23,6 +23,7 @@ class Deck(
     private val scope: CoroutineScope,
     private val categories: () -> List<String>,
     private val online: () -> Boolean,
+    private val offline: Offline,
     private val cuts: () -> Pair<Long, Long>,
     private val onFailed: (Deck, Track) -> Unit,
 ) {
@@ -53,6 +54,13 @@ class Deck(
     private var job: Job? = null
     private var failures = 0
     private var resumeAt: Long? = null
+    private var noNet = false
+    private var since = 0L
+
+    /** Há tempo demais sem conseguir áudio, quase sempre por falta de internet. */
+    val stuck get() = preparing && since > 0 && now() - since > if (noNet) 10_000 else 45_000
+
+    private fun now() = System.nanoTime() / 1_000_000
 
     private val output = platform.newOutput(object : Output.Listener {
         override fun onReady() { if (status == DeckStatus.LOADING) becomeReady() }
@@ -60,7 +68,7 @@ class Deck(
         override fun onError(network: Boolean) {
             val t = track ?: return
             if (status == DeckStatus.READY) resumeAt = position
-            if (!network) failures++
+            if (network) noNet = true else failures++
             if (failures >= MAX_FAILURES) onFailed(this@Deck, t) else fetch(t, 1_000L)
         }
     })
@@ -86,9 +94,12 @@ class Deck(
         job = scope.launch {
             delay(wait)
             val cats = categories()
+            // Baixada no aparelho: nem usa a internet. Se o arquivo falhou antes, vai pelo YouTube.
+            val local = if (failures == 0) withContext(Dispatchers.IO) { offline.open(t.id) } else null
+            val known = local?.segments?.filter { it.category in cats }
             // Sem a marcação do SponsorBlock a música toca normalmente, só não pula nada.
-            val segs = async { withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, cats) }.getOrNull() } } }
-            var source: Source? = null
+            val segs = async { known ?: withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, cats) }.getOrNull() } } }
+            var source: Source? = local?.source
             while (source == null) {
                 try {
                     source = withContext(Dispatchers.IO) { YouTube.resolve(t.id) }
@@ -96,6 +107,7 @@ class Deck(
                     throw e
                 } catch (e: Exception) {
                     // Sem internet, espera voltar em vez de descartar a fila inteira.
+                    if (e is IOException) noNet = true
                     if (online() && e !is IOException) failures++
                     if (failures >= MAX_FAILURES) { onFailed(this@Deck, t); return@launch }
                     delay(2_000)
@@ -136,6 +148,7 @@ class Deck(
     /** Atualiza a posição e pula propaganda ou falação no meio da música. */
     fun tick() {
         preparing = status == DeckStatus.LOADING || (status == DeckStatus.READY && !output.canPlay && !output.ended)
+        if (!preparing) { since = 0; noNet = false } else if (since == 0L) since = now()
         if (status != DeckStatus.READY) return
         position = output.position
         if (position / 500 != shown / 500) shown = position
@@ -165,6 +178,8 @@ class Deck(
         start = 0
         end = 0
         failures = 0
+        noNet = false
+        since = 0
         resumeAt = null
     }
 

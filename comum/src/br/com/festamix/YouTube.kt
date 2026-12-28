@@ -129,12 +129,14 @@ object YouTube {
         return 10f.pow((-14f - lufs) / 20f).coerceIn(0.1f, 1f)
     }
 
-    fun parts(playlist: String): List<HlsPart> {
+    /** [base]: pasta dos trechos quando a lista está no aparelho, com nomes de arquivo em vez de links. */
+    fun parts(playlist: String, base: String = ""): List<HlsPart> {
         var ms = 0L
         val out = mutableListOf<HlsPart>()
         for (line in playlist.lineSequence()) {
             if (line.startsWith("#EXTINF:")) ms = (line.substring(8).substringBefore(',').toDouble() * 1000).toLong()
             else if (line.startsWith("http")) out += HlsPart(line.trim(), ms)
+            else if (base.isNotEmpty() && line.isNotBlank() && !line.startsWith("#")) out += HlsPart(base + line.trim(), ms)
         }
         return out
     }
@@ -161,7 +163,8 @@ object YouTube {
     fun get(url: String): String = bytes(url).decodeToString()
 
     fun bytes(url: String): ByteArray =
-        http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute().use {
+        if (url.startsWith("file:")) File(java.net.URI(url)).let { if (it.exists()) it.readBytes() else throw HttpError(404) }
+        else http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute().use {
             if (it.code >= 500) throw IOException("HTTP ${it.code}")
             if (!it.isSuccessful) throw HttpError(it.code)
             it.body.bytes()
@@ -190,8 +193,9 @@ object YouTube {
             if (video.getString("videoID") != id) continue
             val segs = video.getJSONArray("segments")
             return (0 until segs.length()).map {
-                val s = segs.getJSONObject(it).getJSONArray("segment")
-                Segment((s.getDouble(0) * 1000).toLong(), (s.getDouble(1) * 1000).toLong())
+                val o = segs.getJSONObject(it)
+                val s = o.getJSONArray("segment")
+                Segment((s.getDouble(0) * 1000).toLong(), (s.getDouble(1) * 1000).toLong(), o.optString("category"))
             }
         }
         return emptyList()

@@ -29,6 +29,10 @@ class Store(private val platform: Platform) {
     fun end(v: Float) { endCut = v; save("end", v) }
     fun ads(v: Boolean) { skipAds = v; save("ads", v) }
     fun talk(v: Boolean) { skipTalk = v; save("talk", v) }
+    /** Android: seguir tocando quando a câmera ou outro app usar o som. */
+    var keepPlaying by mutableStateOf(platform.read(KEEP) != "false")
+        private set
+    fun keep(v: Boolean) { keepPlaying = v; save(KEEP, v) }
     fun resetMix() { fade(FADE); start(0f); end(0f) }
 
     /** Equalizações salvas pela pessoa. */
@@ -98,26 +102,24 @@ class Store(private val platform: Platform) {
         save("eqs", o)
     }
 
-    fun categories(): List<String> = buildList {
-        if (skipAds) { add("sponsor"); add("selfpromo"); add("interaction") }
-        if (skipTalk) { add("music_offtopic"); add("intro"); add("outro") }
-    }
+    fun categories(): List<String> = (if (skipAds) ADS else emptyList()) + (if (skipTalk) TALK else emptyList())
 
     fun saveQueue(tracks: List<Track>) {
         val a = JSONArray()
-        tracks.forEach {
-            a.put(JSONObject().put("id", it.id).put("t", it.title).put("a", it.artist).put("s", it.seconds).put("i", it.thumb ?: ""))
-        }
+        tracks.forEach { a.put(it.json()) }
         save("queue", a)
     }
 
     fun loadQueue(): List<Track> = runCatching {
         val a = JSONArray(platform.read("queue") ?: "[]")
-        (0 until a.length()).map {
-            val o = a.getJSONObject(it)
-            Track(o.getString("id"), o.getString("t"), o.getString("a"), o.getLong("s"), o.getString("i").ifEmpty { null })
-        }
+        (0 until a.length()).map { trackOf(a.getJSONObject(it)) }
     }.getOrDefault(emptyList())
 
-    private companion object { const val FADE = 8f }
+    companion object {
+        private const val FADE = 8f
+        const val KEEP = "keep"
+        private val ADS = listOf("sponsor", "selfpromo", "interaction")
+        private val TALK = listOf("music_offtopic", "intro", "outro")
+        val CATEGORIES = ADS + TALK
+    }
 }

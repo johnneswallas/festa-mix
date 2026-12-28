@@ -292,7 +292,8 @@ class PcMixer(private val mute: Boolean = false) {
 
         private fun download() {
             check(source.hls) { "Formato sem suporte no PC" }
-            val list = YouTube.parts(YouTube.get(source.url))
+            val local = source.url.startsWith("file:")
+            val list = YouTube.parts(YouTube.get(source.url), if (local) source.url.substringBeforeLast('/') + "/" else "")
             check(list.isNotEmpty()) { "Lista de áudio vazia" }
             starts = LongArray(list.size)
             for (i in 1 until list.size) starts[i] = starts[i - 1] + list[i - 1].ms
@@ -302,7 +303,7 @@ class PcMixer(private val mute: Boolean = false) {
             tell { listener.onReady() }
             while (!closed) {
                 // A música mais antiga (a atual) baixa inteira antes da próxima começar.
-                if (!playing && voices.any { it.id < id && !it.complete }) { Thread.sleep(40); continue }
+                if (!local && !playing && voices.any { it.id < id && !it.complete }) { Thread.sleep(40); continue }
                 // Primeiro o que vem a seguir na reprodução, depois o que ficou para trás.
                 val from = partAt(position)
                 val i = (from until list.size).firstOrNull { data[it] == null } ?: list.indices.firstOrNull { data[it] == null } ?: break

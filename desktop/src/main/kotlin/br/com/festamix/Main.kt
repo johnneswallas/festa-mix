@@ -49,6 +49,8 @@ class PcPlatform(private val dir: File, val mixer: PcMixer = PcMixer()) : Platfo
     override fun beforePlay() = true
     override fun afterPause() = Unit
     override fun downloads() = File(dir, "atualizacao")
+    override fun data() = dir
+    override val othersPause = false
 
     /** Um processo à parte espera o app fechar, instala por cima e abre de novo. */
     override fun install(file: File) {

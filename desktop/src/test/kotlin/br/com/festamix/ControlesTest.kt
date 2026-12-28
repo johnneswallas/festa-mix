@@ -105,6 +105,85 @@ class ControlesTest {
         ui { scene.close(); engine.decks.forEach { it.clear() } }
     }
 
+    /** Clicar com o mouse escolhe o item: as setas seguem dali, e não do começo da tela. */
+    @Test fun setasSeguemOClique() {
+        val engine = ui { MixEngine(PcPlatform(Files.createTempDirectory("festa").toFile(), PcMixer(mute = true))) }
+        val keys = KeyNav()
+        val scene = ui { ImageComposeScene(1240, 780, Density(1f)) { FestaApp(engine, firstTab = 1, keys = keys) } }
+        var t = 0L
+        fun frames() = repeat(4) { ui { scene.render(t) }; t += 100_000_000; Thread.sleep(20) }
+        fun click(x: Float, y: Float) {
+            for ((type, down) in listOf(PointerEventType.Move to false, PointerEventType.Press to true, PointerEventType.Release to false)) {
+                ui { scene.sendPointerEvent(type, Offset(x, y), buttons = PointerButtons(isPrimaryPressed = down), button = if (type == PointerEventType.Move) null else PointerButton.Primary) }; frames()
+            }
+        }
+        fun press(k: Key) { ui { val d = KeyEvent(k, KeyEventType.KeyDown); if (!scene.sendKeyEvent(d)) keys.recover(d); scene.sendKeyEvent(KeyEvent(k, KeyEventType.KeyUp)) }; frames() }
+        fun shot(n: String) = System.getenv("FESTA_TELAS")?.let { File(it, "clique-$n.png").writeBytes(ui { scene.render(t) }.encodeToData()!!.bytes) }
+        frames(); shot("0")
+        // Procura, de cima para baixo, o controle de uma faixa do meio do equalizador.
+        var y = 300f
+        while (ui { engine.store.sound.bands.take(4).all { it == 0f } } && y < 760) { click(1000f, y); y += 12 }
+        val i = ui { engine.store.sound.bands.indexOfFirst { it != 0f } }; val was = ui { engine.store.sound.bands[i] }
+        press(Key.DirectionRight); shot("1")
+        println("CLIQUE faixa=$i y=$y $was -> ${ui { engine.store.sound.bands[i] }}")
+        assertEquals(was + 1, ui { engine.store.sound.bands[i] }, 0.01f)
+        press(Key.DirectionDown); press(Key.DirectionLeft)
+        assertEquals("seta para baixo vai à faixa seguinte", -1f, ui { engine.store.sound.bands[i + 1] }, 0.01f)
+        // Um botão clicado também vira o ponto de partida.
+        val names = Sound.PRESETS.keys.toList()
+        click(770f, 75f); shot("2")
+        val chosen = ui { engine.store.preset }; press(Key.DirectionRight); press(Key.Enter); shot("3")
+        println("CLIQUE botao=$chosen depois=${ui { engine.store.preset }}")
+        assertEquals(names[names.indexOf(chosen) + 1], ui { engine.store.preset })
+        ui { scene.close() }
+    }
+
+    /** Baixa duas músicas, reabre o app e toca a partir do aparelho. */
+    @Test fun playlistEOffline() {
+        assumeTrue(System.getenv("FESTA_ONLINE") == "1"); YouTube.init()
+        val dir = File(Files.createTempDirectory("festa").toFile(), "João d'Ávila mix")
+        val found = YouTube.search("forro", true).filter { it.seconds in 100..240 }.take(4)
+        val first = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true))) }
+        ui {
+            first.addAll(found); assertEquals(found.map { it.id }, first.party().map { it.id })
+            assertTrue(first.playlists.save("Minha festa", first.party())); first.offline.download(first.party().drop(2))
+        }
+        val limit = System.nanoTime() + 150_000_000_000
+        while (ui { first.offline.busy } && System.nanoTime() < limit) Thread.sleep(200)
+        println("OFFLINE ${ui { first.offline.status }} ${ui { first.offline.bytes }} bytes")
+        assertEquals(2, ui { first.offline.saved.size })
+        val scene = { w: Int, scale: Float, tab: Int, n: String -> System.getenv("FESTA_TELAS")?.let { out ->
+            val s = ui { ImageComposeScene(w, 780, Density(1f, scale)) { FestaApp(first, firstTab = tab) } }
+            var img = ui { s.render(0) }
+            fun run(from: Int) { for (i in from..from + 25) { Thread.sleep(30); img = ui { s.render(i * 40_000_000L) } } }
+            run(1)
+            if (n.startsWith("playlists")) {
+                for ((type, down) in listOf(PointerEventType.Press to true, PointerEventType.Release to false)) ui { s.sendPointerEvent(type, Offset(if (scale > 1) 215f else 225f, 412f), buttons = PointerButtons(isPrimaryPressed = down), button = PointerButton.Primary) }
+                run(30)
+            }
+            File(out, "novo-$n.png").writeBytes(img.encodeToData()!!.bytes); ui { s.close() }
+        } }
+        scene(360, 1f, 1, "fila"); scene(360, 1.3f, 1, "fila-letra-grande"); scene(360, 1f, 3, "ajustes"); scene(360, 1f, 1, "playlists"); scene(360, 1.3f, 2, "equalizador")
+        ui { first.decks.forEach { it.clear() } }
+        val again = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true))) }
+        assertEquals(found.map { it.id }, ui { again.playlists.all["Minha festa"]!!.map { it.id } })
+        ui { again.clearQueue(); again.decks.forEach { it.clear() } }
+        val t = found[2]
+        val copy = again.offline.open(t.id)!!
+        assertTrue(copy.source.url.startsWith("file:"))
+        val parts = YouTube.parts(YouTube.get(copy.source.url), copy.source.url.substringBeforeLast('/') + "/")
+        val reader = AacReader(); var frames = 0L
+        parts.forEach { reader.open(YouTube.bytes(it.url)); while (reader.next()) frames += reader.frames }
+        println("OFFLINE decodificou ${frames / reader.rate}s de ${t.seconds}s")
+        assertEquals(t.seconds.toDouble(), frames.toDouble() / reader.rate, 2.0)
+        while (ui { again.offline.saved.size } < 2) Thread.sleep(50)
+        ui { again.load(found.takeLast(2)); again.play() }
+        val end = System.nanoTime() + 15_000_000_000
+        while (!ui { again.current.position > 1_000 && again.next.canPlay }) { assertTrue("não tocou", System.nanoTime() < end); Thread.sleep(50) }
+        ui { again.pause(); again.decks.forEach { it.clear() }; again.clearOffline() }
+        Thread.sleep(1_000); assertEquals(0, ui { again.offline.saved.size }); assertEquals(0L, ui { again.offline.bytes })
+    }
+
     @Test fun ganhoEmMusicaDeVerdade() {
         assumeTrue(System.getenv("FESTA_ONLINE") == "1"); YouTube.init()
         val src = YouTube.resolve("cqr6zkQuMXo")
@@ -117,6 +196,7 @@ class ControlesTest {
         }
         val base = db(src.gain, Sound())
         println("GANHO nivelamento=${src.gain} original=%.1f dB".format(db(1f, null) - base) + listOf(1f, 2f, 3f, 5f).joinToString { " | ${(it * 100).toInt()}%%=%+.1f dB".format(db(src.gain, Sound(volume = it)) - base) })
+        println("GANHO celular, sobre o original:" + listOf(1.5f, 2f, 3f, 5f).joinToString { " | ${(it * 100).toInt()}%%=%+.1f dB".format(db(src.gain, Sound(volume = it).boosted()) - db(1f, null)) })
         assertTrue(db(src.gain, Sound(volume = 5f)) - db(1f, null) > 2)
     }
 }

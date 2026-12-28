@@ -24,8 +24,11 @@ class MixEngine(private val platform: Platform) {
     val version get() = platform.version
     val store = Store(platform)
     val updater = Updater(platform, scope)
+    val playlists = Playlists(platform.data())
+    val offline = Offline(platform.data(), scope)
+    val othersPause get() = platform.othersPause
     val queue = mutableStateListOf<Track>()
-    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed) }
+    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, offline, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed) }
 
     var active by mutableIntStateOf(0)
         private set
@@ -142,6 +145,21 @@ class MixEngine(private val platform: Platform) {
         return fresh.size
     }
 
+    /** As músicas dos dois decks, a atual primeiro, e a fila. */
+    fun party(): List<Track> = listOfNotNull(current.track, next.track) + queue
+
+    fun keepPlaying(on: Boolean) {
+        store.keep(on)
+        if (playing) platform.beforePlay()
+    }
+
+    fun load(tracks: List<Track>) {
+        val n = addAll(tracks.map { it.copy() })
+        message = if (n == 0) "Essas músicas já estão na fila ou nos decks." else "$n ${if (n == 1) "música entrou" else "músicas entraram"} na fila."
+    }
+
+    fun clearOffline() = offline.clear(decks.mapNotNull { it.track?.id }.toSet())
+
     /** Aplica na hora os cortes de início e fim escolhidos nos ajustes. */
     fun recut() = decks.forEach { it.recut() }
 
@@ -179,13 +197,42 @@ class MixEngine(private val platform: Platform) {
 
     private fun changed() { fill(); store() }
 
-    private fun store() = store.saveQueue(listOfNotNull(current.track, next.track) + queue)
+    private fun store() = store.saveQueue(party())
+
+    private var noNetUntil = 0L
+
+    /** A próxima da fila; sem internet, a primeira que já estiver baixada. */
+    private fun take(): Track? {
+        if (queue.isEmpty()) return null
+        val i = if (offline.saved.isNotEmpty() && (System.nanoTime() / 1_000_000 < noNetUntil || !platform.online())) queue.indexOfFirst { offline.has(it.id) } else 0
+        return queue.removeAt(i.coerceAtLeast(0))
+    }
+
+    /** Sem internet, uma música que não carrega volta para a fila e dá lugar a uma baixada, para a festa não parar. */
+    private fun rescue() {
+        val d = decks.firstOrNull { it.stuck } ?: return
+        val t = d.track ?: return
+        noNetUntil = System.nanoTime() / 1_000_000 + 60_000
+        if (d === current && next.canPlay) {
+            val began = d.started
+            commit()
+            if (!began) { queue.add(0, t); store() }
+            return
+        }
+        if (d.started || offline.has(t.id)) return
+        val i = queue.indexOfFirst { offline.has(it.id) }
+        if (i < 0) return
+        val s = queue.removeAt(i)
+        queue.add(0, t)
+        d.load(s)
+        store()
+    }
 
     private fun fill() {
         if (current.track == null && next.track == null) {
-            queue.removeFirstOrNull()?.let { fader = active.toFloat(); current.load(it) }
+            take()?.let { fader = active.toFloat(); current.load(it) }
         }
-        if (current.track != null && next.track == null) queue.removeFirstOrNull()?.let { next.load(it) }
+        if (current.track != null && next.track == null) take()?.let { next.load(it) }
     }
 
     /** O outro deck vira o ativo e o antigo recebe a próxima da fila. */
@@ -206,6 +253,7 @@ class MixEngine(private val platform: Platform) {
 
     private fun tick(dt: Long) {
         decks.forEach { it.tick() }
+        rescue()
         val home = active.toFloat()
         if (gliding) {
             val step = dt / 600f

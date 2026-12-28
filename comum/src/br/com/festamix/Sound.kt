@@ -10,6 +10,12 @@ import kotlin.math.tanh
 
 /** Ajuste do som: ganho em dB de cada faixa, volume geral (1 = 100%, 5 = 500%) e se nivela as músicas ([level]). */
 data class Sound(val bands: List<Float> = FLAT, val volume: Float = 1f, val level: Boolean = true) {
+    /**
+     * Para o celular: acima de 100%, devolve também o que o nivelamento tirou (uns 6 dB nas músicas de hoje),
+     * para o aumento valer sobre o volume original e não só sobre o nivelado.
+     */
+    fun boosted(): Sound = if (level && volume > 1f) copy(volume = volume * minOf(volume, 2f)) else this
+
     companion object {
         val FREQS = listOf(31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000)
         const val MAX_DB = 12f

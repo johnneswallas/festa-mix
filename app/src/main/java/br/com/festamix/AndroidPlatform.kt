@@ -7,7 +7,12 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.audiofx.DynamicsProcessing
 import android.net.ConnectivityManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.RequiresApi
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -17,6 +22,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -25,6 +31,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.io.File
+import kotlin.math.log10
 
 class AndroidPlatform(private val app: Context, private val engine: () -> MixEngine) : Platform {
     private val prefs = app.getSharedPreferences("festa", Context.MODE_PRIVATE)
@@ -53,12 +60,56 @@ class AndroidPlatform(private val app: Context, private val engine: () -> MixEng
     }
 
     @Volatile private var sound = Sound()
+    private val session = audio.generateAudioSessionId()
+    private var amplifier: DynamicsProcessing? = null
+
+    private val main = Handler(Looper.getMainLooper())
+    private var inCall = false
+    /** Sem o foco de áudio o Android não avisa das ligações, então o app mesmo confere. */
+    private val watchCalls = object : Runnable {
+        override fun run() {
+            val now = calling()
+            if (now != inCall) { inCall = now; if (now) engine().interrupt(true) else engine().endInterruption() }
+            if (inCall || engine().playing) main.postDelayed(this, 700)
+        }
+    }
+
+    private fun calling() = audio.mode.let { it == AudioManager.MODE_RINGTONE || it == AudioManager.MODE_IN_CALL || it == AudioManager.MODE_IN_COMMUNICATION }
 
     override val version: String? = app.packageManager.getPackageInfo(app.packageName, 0).versionName
     override val installer = ".apk"
-    override fun newOutput(listener: Output.Listener): Output = ExoOutput(app, { sound }, listener)
-    override fun setSound(sound: Sound) { this.sound = sound }
+    override fun newOutput(listener: Output.Listener): Output = ExoOutput(app, session, { sound }, listener)
+    override fun setSound(sound: Sound) {
+        this.sound = sound
+        if (Build.VERSION.SDK_INT >= 28) amplify(sound.volume)
+    }
+
+    /**
+     * Amplificador do próprio Android, como nos apps de aumentar volume. Em muitos aparelhos ele age depois
+     * do volume do celular e consegue ir além do que o som digital permite. Alguns não têm: aí vale só o nosso ganho.
+     */
+    @RequiresApi(28)
+    private fun amplify(volume: Float) {
+        if (volume <= 1f && amplifier == null) return
+        try {
+            val a = amplifier ?: DynamicsProcessing(
+                0, session,
+                DynamicsProcessing.Config.Builder(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, false, 0, false, 0, false, 0, true).build(),
+            ).also {
+                amplifier = it
+                it.setLimiterAllChannelsTo(DynamicsProcessing.Limiter(true, true, 0, 1f, 60f, 10f, -1f, 0f))
+            }
+            a.setInputGainAllChannelsTo(20 * log10(volume.coerceAtLeast(1f)))
+            a.setEnabled(volume > 1f)
+        } catch (e: RuntimeException) {
+            runCatching { amplifier?.release() }
+            amplifier = null
+        }
+    }
+
     override fun downloads() = File(app.cacheDir, "atualizacao")
+    override fun data(): File = app.filesDir
+    override val othersPause = true
 
     override fun install(file: File) {
         val uri = FileProvider.getUriForFile(app, app.packageName + ".arquivos", file)
@@ -74,15 +125,23 @@ class AndroidPlatform(private val app: Context, private val engine: () -> MixEng
 
     override fun beforePlay(): Boolean {
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        main.removeCallbacks(watchCalls)
+        inCall = false
+        if (read(Store.KEEP) != "false") {
+            if (calling()) { audio.abandonAudioFocusRequest(focus); return false }
+            // O pedido acima já parou os outros tocadores. Devolver o foco evita que a câmera nos pause.
+            audio.abandonAudioFocusRequest(focus)
+            main.postDelayed(watchCalls, 700)
+        }
         ContextCompat.startForegroundService(app, Intent(app, PlaybackService::class.java))
         return true
     }
 
-    override fun afterPause() { audio.abandonAudioFocusRequest(focus) }
+    override fun afterPause() { main.removeCallbacks(watchCalls); inCall = false; audio.abandonAudioFocusRequest(focus) }
 }
 
 @OptIn(UnstableApi::class)
-private class ExoOutput(context: Context, sound: () -> Sound, listener: Output.Listener) : Output {
+private class ExoOutput(context: Context, session: Int, sound: () -> Sound, listener: Output.Listener) : Output {
     private val processor = SoundProcessor(sound)
     private val renderers = object : DefaultRenderersFactory(context) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
@@ -90,7 +149,8 @@ private class ExoOutput(context: Context, sound: () -> Sound, listener: Output.L
     }
     private val player = ExoPlayer.Builder(context, renderers)
         .setMediaSourceFactory(
-            DefaultMediaSourceFactory(DefaultHttpDataSource.Factory().setUserAgent(YouTube.USER_AGENT).setAllowCrossProtocolRedirects(true)),
+            // O DefaultDataSource também abre os arquivos das músicas offline.
+            DefaultMediaSourceFactory(DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent(YouTube.USER_AGENT).setAllowCrossProtocolRedirects(true))),
         )
         .setLoadControl(
             // Guarda até 15 min de áudio: a música já carregada segue tocando se a internet oscilar.
@@ -101,6 +161,7 @@ private class ExoOutput(context: Context, sound: () -> Sound, listener: Output.L
         .build()
 
     init {
+        player.audioSessionId = session
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) listener.onReady() }
             override fun onPlayerError(error: PlaybackException) = listener.onError(

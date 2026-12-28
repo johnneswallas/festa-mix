@@ -1,2 +1,7 @@
-- Corrigido: colocar ou tirar o fone com o app aberto fazia o som parar. Agora a música passa sozinha para a nova saída.
-- O app abre com o tamanho, a posição e o formato em que você deixou a janela.
+- Playlists: na fila, toque em Playlists, marque "Salvar playlist" e/ou "Baixar para tocar offline" e confirme. Entram as músicas da fila e dos dois decks.
+- Sem internet, as músicas baixadas passam na frente para a festa não parar.
+- Celular: nomes das abas e das músicas não ficam mais cortados.
+- Celular: ganho de volume bem mais forte acima de 100%.
+- Celular: a música continua tocando com a câmera aberta. Dá para desligar em Ajustes.
+- PC: ao clicar em um controle ou botão, as setas do teclado seguem a partir dele.
+- Tela mais limpa, sem os textos de explicação.

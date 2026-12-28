@@ -12,9 +12,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.*
@@ -38,18 +41,24 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
@@ -116,6 +125,27 @@ private fun Modifier.arrows(focus: FocusManager) = this
         }
     }
 
+/** Texto que diminui a letra até caber, em vez de cortar. */
+@Composable
+private fun Fit(text: String, modifier: Modifier, style: TextStyle, color: Color = LocalContentColor.current, lines: Int = 1) = BasicText(
+    text, modifier, style.copy(color = color), overflow = TextOverflow.Ellipsis, softWrap = lines > 1, maxLines = lines,
+    autoSize = TextAutoSize.StepBased(8.sp, style.fontSize, 0.5.sp),
+)
+
+/** Clicar com o mouse também escolhe o item, para as setas continuarem dele. */
+@Composable
+private fun Modifier.clickFocus(): Modifier {
+    val target = remember { FocusRequester() }
+    return focusRequester(target).pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val e = awaitPointerEvent(PointerEventPass.Initial)
+                if (e.type == PointerEventType.Press && e.changes.first().type == PointerType.Mouse) runCatching { target.requestFocus() }
+            }
+        }
+    }
+}
+
 /** Controle deslizante que também responde às setas e, com [wheel], à rodinha do mouse. */
 @Composable
 private fun Adjust(
@@ -126,7 +156,7 @@ private fun Adjust(
     val move by rememberUpdatedState { up: Boolean -> onChange((value + if (up) step else -step).coerceIn(range)); onDone() }
     Slider(
         value, onChange, enabled = enabled, valueRange = range, onValueChangeFinished = onDone, colors = colors,
-        modifier = modifier.semantics { contentDescription = label }
+        modifier = modifier.clickFocus().semantics { contentDescription = label }
             .onFocusChanged { focused = it.hasFocus }
             .border(2.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
             .onPreviewKeyEvent {
@@ -164,10 +194,10 @@ private fun FestaScreen(engine: MixEngine, keyboardOpen: Boolean, firstTab: Int,
             val shown = tab.coerceAtMost(names.lastIndex)
             val panel: @Composable () -> Unit = {
                 PrimaryTabRow(shown, containerColor = MaterialTheme.colorScheme.background) {
-                    names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }, text = { Text(s, maxLines = 1, softWrap = false, style = if (wide) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium) }) }
+                    names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }) { Fit(s, Modifier.padding(horizontal = 3.dp, vertical = 14.dp), if (wide) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge) } }
                 }
                 when {
-                    shown == 0 -> SearchTab(engine, search, keys, query, { query = it }, songs, { songs = it })
+                    shown == 0 -> SearchTab(engine, search, keys, wide, query, { query = it }, songs, { songs = it })
                     !wide && shown == 1 -> QueueTab(engine, false, keys != null)
                     names[shown] == "Equalizador" -> SoundTab(engine.store)
                     else -> SettingsTab(engine)
@@ -227,16 +257,16 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
             else -> "Próxima"
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(28.dp)) {
-            Text("${"AB"[index]}  $label", Modifier.weight(1f), color = color, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            Fit("${"AB"[index]}  $label", Modifier.weight(1f), MaterialTheme.typography.labelLarge, color)
             if (!live && deck.track != null && !deck.started) {
                 TextButton(engine::eject, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Tirar", style = MaterialTheme.typography.labelMedium) }
             }
         }
         AsyncImage(
-            deck.track?.thumb, null, contentScale = ContentScale.Fit,
+            deck.track?.let(engine.offline::cover), null, contentScale = ContentScale.Fit,
             modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().height(cover).clip(RoundedCornerShape(8.dp)).background(Color(0xFF15121C)),
         )
-        Text(deck.track?.title ?: "Adicione uma música", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+        Fit(deck.track?.title ?: "Adicione uma música", Modifier.fillMaxWidth().height(40.dp), MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 1.2.em), lines = 3)
         Box {
             Adjust(
                 drag ?: if (deck.duration > 0) (deck.shown.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f,
@@ -246,7 +276,7 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
             )
             CutMarks(deck.marks, deck.duration, Modifier.matchParentSize())
         }
-        Text("${clock(deck.shown)} / ${clock(deck.duration)}${deck.marks.end?.let { " · sai em ${clock(it.ms)}" } ?: ""}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Fit("${clock(deck.shown)} / ${clock(deck.duration)}${deck.marks.end?.let { " · sai em ${clock(it.ms)}" } ?: ""}", Modifier.fillMaxWidth(), MaterialTheme.typography.labelSmall, MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -277,7 +307,7 @@ private class SearchState {
 }
 
 @Composable
-private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, query: String, onQuery: (String) -> Unit, songs: Boolean, onSongs: (Boolean) -> Unit) {
+private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Boolean, query: String, onQuery: (String) -> Unit, songs: Boolean, onSongs: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     fun addPlaylist(link: Link) {
@@ -361,7 +391,7 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, query: S
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             items(s.results, key = { it.id }) { t ->
                 val queued = engine.queue.any { it.id == t.id } || engine.decks.any { it.track?.id == t.id }
-                TrackRow(t) {
+                TrackRow(engine, t, wide) {
                     TextButton({ engine.addNext(t) }) { Text("Próxima") }
                     val asking = engine.again == t.id
                     FilledTonalButton(
@@ -375,14 +405,18 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, query: S
 }
 
 @Composable
-private fun TrackRow(t: Track, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun TrackRow(engine: MixEngine, t: Track, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
     if (number != null) Text("$number", Modifier.width(34.dp).padding(end = 8.dp), textAlign = TextAlign.End, maxLines = 1, softWrap = false, color = DeckA, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
-    AsyncImage(t.thumb, null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
-    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-        Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-        Text("${clock(t.seconds * 1000)} · ${t.artist}", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    AsyncImage(engine.offline.cover(t), null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
+    val detail = @Composable { m: Modifier ->
+        Text("${clock(t.seconds * 1000)}${if (engine.offline.has(t.id)) " · offline" else ""} · ${t.artist}", m, maxLines = if (wide) 1 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    actions()
+    Column(Modifier.weight(1f).padding(start = 10.dp, end = if (wide) 10.dp else 0.dp)) {
+        Text(t.title, maxLines = if (wide) 2 else 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+        // No celular os botões ficam embaixo, para o nome usar a largura toda.
+        if (wide) detail(Modifier) else Row(verticalAlignment = Alignment.CenterVertically) { detail(Modifier.weight(1f)); actions() }
+    }
+    if (wide) actions()
 }
 
 /** Arrastar para mudar a ordem. As músicas são achadas pelo uid, porque a fila anda sozinha durante a festa. */
@@ -427,14 +461,23 @@ private class DragState(val engine: MixEngine, val list: LazyListState) {
 @Composable
 private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
     val list = rememberLazyListState()
+    val keep = remember { KeepState() }
     val drag = remember { DragState(engine, list) }
     LaunchedEffect(drag.uid) { drag.edges() }
     LazyColumn(state = list, contentPadding = PaddingValues(12.dp)) {
         item(key = "topo") {
-            if (engine.queue.isEmpty()) Text("A fila está vazia. As músicas dos decks A e B não aparecem aqui.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${engine.queue.size} na fila · ${clock(engine.queue.sumOf { it.seconds.coerceAtLeast(0) } * 1000)} · arraste para mudar a ordem", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                TextButton(engine::clearQueue) { Text("Limpar") }
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (engine.queue.isEmpty()) "Fila vazia"
+                        else "${engine.queue.size} na fila · ${clock(engine.queue.sumOf { it.seconds.coerceAtLeast(0) } * 1000)}",
+                        Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton({ keep.open = !keep.open }) { Text(if (keep.open) "Fechar" else "Playlists") }
+                    if (engine.queue.isNotEmpty()) TextButton(engine::clearQueue) { Text("Limpar") }
+                }
+                if (keep.open) KeepBox(engine, keep)
+                else if (engine.offline.busy) Text(engine.offline.status, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = DeckB)
             }
         }
         itemsIndexed(engine.queue, key = { _, t -> t.uid }) { i, t ->
@@ -444,7 +487,7 @@ private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
             }
             // Com o mouse, arrasta pela linha toda; no toque, só pela alça, para a lista poder rolar.
             TrackRow(
-                t, (if (held) Modifier.zIndex(1f).graphicsLayer { translationY = drag.dy }.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant) else Modifier).then(if (mouse) grip else Modifier), i + 1,
+                engine, t, wide, (if (held) Modifier.zIndex(1f).graphicsLayer { translationY = drag.dy }.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant) else Modifier).then(if (mouse) grip else Modifier), i + 1,
             ) {
                 if (wide) {
                     Small("▲", "Subir ${t.title}", i > 0) { engine.move(i, -1) }
@@ -458,6 +501,72 @@ private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
     }
 }
 
+private class KeepState {
+    var open by mutableStateOf(false)
+    var list by mutableStateOf(false)
+    var offline by mutableStateOf(false)
+    var name by mutableStateOf("")
+    var note by mutableStateOf("")
+    /** O que pediu para apagar e espera o segundo clique. */
+    var erase by mutableStateOf<String?>(null)
+}
+
+private fun songs(n: Int) = if (n == 1) "1 música" else "$n músicas"
+
+/** Salvar a festa como playlist, baixar para tocar sem internet e abrir o que já foi salvo. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KeepBox(engine: MixEngine, s: KeepState) = Column(
+    Modifier.padding(vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+) {
+    val small = MaterialTheme.typography.bodySmall
+    val soft = MaterialTheme.colorScheme.onSurfaceVariant
+    val off = engine.offline
+    val party = engine.party()
+    val name = s.name.trim()
+    Text("Guardar esta festa (${songs(party.distinctBy { it.id }.size)})", style = MaterialTheme.typography.titleSmall)
+    Check("Salvar playlist", s.list) { s.list = it; s.note = "" }
+    if (s.list) OutlinedTextField(s.name, { s.name = it; s.note = "" }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Nome da playlist") })
+    Check("Baixar para tocar offline", s.offline) { s.offline = it; s.note = "" }
+    Button(
+        {
+            val ok = !s.list || engine.playlists.save(name, party.distinctBy { it.id })
+            if (s.list) s.note = if (ok) "Playlist \"$name\" salva." else "Não consegui gravar. Confira o espaço livre."
+            if (s.offline) off.download(party)
+            if (ok) { s.list = false; s.offline = false; s.name = "" }
+        },
+        enabled = party.isNotEmpty() && (s.list || s.offline) && (!s.list || name.isNotEmpty()),
+    ) { Text(if (s.list && name in engine.playlists.all) "Substituir a salva" else "Confirmar") }
+    if (s.note.isNotEmpty()) Text(s.note, style = small, color = DeckB)
+    if (off.status.isNotEmpty()) Text(off.status, style = small, color = DeckB)
+    if (off.busy) {
+        TextButton(off::cancel) { Text("Parar download") }
+    }
+
+    @Composable
+    fun saved(title: String, detail: String, key: String, tracks: List<Track>, download: Boolean, erase: () -> Unit) {
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Text(detail, style = small, color = soft)
+        FlowRow {
+            TextButton({ engine.load(tracks) }) { Text("Pôr na fila") }
+            if (download) TextButton({ off.download(tracks) }) { Text("Baixar") }
+            TextButton({ if (s.erase == key) { s.erase = null; erase() } else s.erase = key }) { Text(if (s.erase == key) "Apagar mesmo?" else "Apagar") }
+        }
+    }
+    engine.playlists.all.toSortedMap(String.CASE_INSENSITIVE_ORDER.thenBy { it }).forEach { (n, tracks) ->
+        val ready = tracks.count { off.has(it.id) }
+        saved(n, songs(tracks.size) + if (ready > 0) " · $ready offline" else "", "p:$n", tracks, ready < tracks.size) { engine.playlists.delete(n) }
+    }
+    if (off.saved.isNotEmpty()) saved("Músicas offline", "${songs(off.saved.size)} · ${off.bytes / 1_000_000} MB", "offline", off.saved.values.sortedBy { it.title }, false, engine::clearOffline)
+}
+
+@Composable
+private fun Check(label: String, on: Boolean, set: (Boolean) -> Unit) = Row(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).toggleable(on, role = Role.Checkbox, onValueChange = set).padding(vertical = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) { Checkbox(on, null); Text(label, Modifier.padding(start = 10.dp)) }
+
 @Composable
 private fun Small(symbol: String, description: String, enabled: Boolean = true, onClick: () -> Unit) =
     IconButton(onClick, Modifier.size(40.dp).semantics { contentDescription = description }, enabled) { Text(symbol) }
@@ -465,7 +574,7 @@ private fun Small(symbol: String, description: String, enabled: Boolean = true, 
 @Composable
 private fun VolumeRow(store: Store) = Row(verticalAlignment = Alignment.CenterVertically) {
     val v = store.sound.volume
-    Text("Volume ${(v * 100).roundToInt()}%", Modifier.width(104.dp), color = if (v > 1f) DeckA else Color.Unspecified, style = MaterialTheme.typography.labelLarge)
+    Fit("Volume ${(v * 100).roundToInt()}%", Modifier.width(104.dp), MaterialTheme.typography.labelLarge, if (v > 1f) DeckA else LocalContentColor.current)
     Adjust(v, { store.volume((it * 20).roundToInt() / 20f) }, 0f..Sound.MAX_VOLUME, 0.1f, "Volume geral, de 0 a 500%", Modifier.weight(1f).height(36.dp), wheel = true)
     TextButton({ store.volume(1f) }, enabled = v != 1f) { Text("100%") }
 }
@@ -490,15 +599,11 @@ private fun SoundTab(store: Store) = Column(Modifier.verticalScroll(rememberScro
     Sound.FREQS.forEachIndexed { i, f ->
         val db = store.sound.bands[i]
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(hz(f), Modifier.width(60.dp), style = MaterialTheme.typography.labelMedium)
+            Fit(hz(f), Modifier.width(60.dp), MaterialTheme.typography.labelMedium)
             Adjust(db, { store.band(i, it.roundToInt().toFloat()) }, -Sound.MAX_DB..Sound.MAX_DB, 1f, "Ganho em ${hz(f)}", Modifier.weight(1f).height(36.dp), wheel = true)
-            Text("${if (db > 0) "+" else ""}${db.roundToInt()} dB", Modifier.width(56.dp).padding(start = 8.dp), style = MaterialTheme.typography.labelMedium)
+            Fit("${if (db > 0) "+" else ""}${db.roundToInt()} dB", Modifier.width(56.dp).padding(start = 8.dp), MaterialTheme.typography.labelMedium)
         }
     }
-    Text(
-        "Acima de 100% o som é amplificado de verdade, até 500%. Quanto mais alto, mais distorce.\nNo PC: setas para escolher e ajustar, Enter para confirmar, ou a rodinha do mouse sobre o controle.",
-        Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
     naming?.let { old ->
         var name by remember { mutableStateOf(old) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -526,14 +631,10 @@ private fun SettingsTab(engine: MixEngine) = Column(Modifier.verticalScroll(reme
     Seconds("Tempo da mixagem", store.fadeSeconds, 1f..30f, set = store::fade)
     OutlinedButton({ store.resetMix(); engine.recut() }) { Text("Voltar ao padrão") }
     HorizontalDivider()
-    Option("Nivelar o volume das músicas", "Deixa todas na mesma altura. Desligado, cada uma toca no volume original, em geral mais alto", store.sound.level, store::level)
-    Option("Pular propaganda dentro do vídeo", "Patrocínios, autopromoção e pedidos de inscrição", store.skipAds, store::ads)
-    Option("Ir direto à música", "Pula introdução, falação e encerramento", store.skipTalk, store::talk)
-    Text(
-        "Na barra da música, as bolinhas mostram onde ela começa e termina: amarela é corte da comunidade; branca, dos seus ajustes. Vale o que cortar mais.\n" +
-            "Os dois pulos usam marcações da comunidade SponsorBlock, só funcionam em vídeos já marcados e valem para as próximas músicas carregadas.",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    Option("Nivelar o volume das músicas", store.sound.level, store::level)
+    if (engine.othersPause) Option("Continuar tocando com a câmera", store.keepPlaying, engine::keepPlaying)
+    Option("Pular propaganda dentro do vídeo", store.skipAds, store::ads)
+    Option("Pular introdução e falação", store.skipTalk, store::talk)
     HorizontalDivider()
     UpdateBox(engine)
 }
@@ -555,10 +656,7 @@ private fun UpdateBox(engine: MixEngine) = Column(verticalArrangement = Arrangem
 }
 
 @Composable
-private fun Option(title: String, detail: String, on: Boolean, set: (Boolean) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
-    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-        Text(title)
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+private fun Option(title: String, on: Boolean, set: (Boolean) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+    Text(title, Modifier.weight(1f).padding(end = 12.dp))
     Switch(on, set)
 }

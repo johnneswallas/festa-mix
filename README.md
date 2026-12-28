@@ -11,7 +11,9 @@ Mixer de festa para **PC (Windows)** e Android. Você busca músicas no YouTube,
 - Equalizador de 10 faixas com opções prontas e personalizadas, e volume até 500%.
 - Nivela o volume entre as músicas (opcional).
 - No PC, funciona também com as setas do teclado, Enter e a rodinha do mouse.
-- A fila fica salva se o app fechar.
+- A fila fica salva se o app fechar. Dá para salvar playlists com nome (fila e decks) e baixar as músicas para tocar sem internet.
+- Sem internet, as músicas baixadas passam na frente para a festa não parar.
+- No Android, a música pode continuar tocando com a câmera aberta (Ajustes).
 
 ## Baixar
 
