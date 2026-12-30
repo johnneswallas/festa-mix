@@ -30,7 +30,7 @@ interface Output {
     interface Listener {
         /** A duração já é conhecida; o áudio pode ainda estar sendo preparado (veja [canPlay]). */
         fun onReady()
-        fun onError(network: Boolean)
+        fun onError(network: Boolean, reason: String = "")
     }
 
     /** Há áudio suficiente pronto para tocar sem travar. */

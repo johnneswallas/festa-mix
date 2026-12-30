@@ -1,14 +1,17 @@
 package br.com.festamix
 
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
@@ -45,6 +48,9 @@ class HttpError(val code: Int) : Exception("HTTP $code")
 /** Busca e endereço de áudio do YouTube. Todas as funções bloqueiam: chame fora da thread principal. */
 object YouTube {
     const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+    private val OTHER = setOf("karaoke", "cover", "playback", "instrumental", "slowed", "8d", "nightcore", "react", "tutorial", "cifra")
+    private val COMMON = setOf("the", "and", "mc", "dos", "das", "grupo", "banda", "oficial", "official", "musica", "music", "feat", "topic")
+    private const val SPARE_VERSION = "0.147.945"
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
 
@@ -95,7 +101,13 @@ object YouTube {
         .map { Track(ServiceList.YouTube.streamLHFactory.getId(it.url), it.name, it.uploaderName.orEmpty(), it.duration, cover(it.thumbnails.maxByOrNull { t -> t.height }?.url)) }
         .distinctBy { it.id }
 
-    fun track(id: String): Track {
+    fun track(id: String): Track = try { trackInfo(id) } catch (e: IOException) { throw e } catch (e: Exception) {
+        val d = player(id).getJSONObject("videoDetails")
+        val covers = d.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        Track(id, d.getString("title"), d.optString("author"), d.optString("lengthSeconds").toLongOrNull() ?: 0, covers?.optJSONObject(covers.length() - 1)?.optString("url"))
+    }
+
+    private fun trackInfo(id: String): Track {
         val i = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$id")
         return Track(id, i.name, i.uploaderName.orEmpty(), i.duration, cover(i.thumbnails.maxByOrNull { it.height }?.url))
     }
@@ -128,7 +140,69 @@ object YouTube {
      * Endereço do áudio. O HLS vem primeiro: nos testes, os links diretos às vezes
      * respondem 403 depois do primeiro trecho, o que cortaria a música no meio.
      */
-    fun resolve(id: String): Source {
+    fun resolve(id: String): Source = try { resolveMain(id) } catch (e: IOException) { throw e } catch (e: Exception) {
+        // O acesso principal recusa todo conteúdo infantil ("This video is not available"); o de reserva aceita.
+        try { resolveSpare(id) } catch (e2: IOException) { throw e2 } catch (e2: Exception) { throw e }
+    }
+
+    /** O áudio da música ou, se o YouTube não liberar essa publicação, o de outra da mesma música. */
+    fun open(t: Track): Pair<Track, Source> = try { t to resolve(t.id) } catch (e: ContentNotAvailableException) {
+        // Pedido para provar que não é robô é bloqueio da rede: outra publicação também falharia.
+        if (Regex("\\bbot\\b", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) throw e
+        alternative(t) ?: throw e
+    }
+
+    private fun alternative(t: Track): Pair<Track, Source>? {
+        val query = "${t.title} ${t.artist}".trim()
+        val found = listOf(true, false).flatMap { songs -> try { search(query, songs) } catch (e: IOException) { throw e } catch (e: Exception) { emptyList() } }
+        for (c in similar(t, found).take(4)) {
+            try { return c.copy(auto = t.auto) to resolve(c.id) } catch (e: IOException) { throw e } catch (e: Exception) { continue }
+        }
+        return null
+    }
+
+    private fun words(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}"), "")
+        .split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.toSet()
+
+    /** Publicações da mesma música: nome parecido, mesmo artista e duração próxima, sem karaokê nem cover. */
+    fun similar(t: Track, found: List<Track>): List<Track> {
+        val title = words(t.title.replace(Regex("[(\\[].*?[)\\]]"), "")).ifEmpty { words(t.title) }
+        val artist = words(t.artist).filterTo(HashSet()) { it.length > 2 && it !in COMMON }
+        val margin = maxOf(20L, t.seconds * 15 / 100)
+        return found.distinctBy { it.id }.filter { c ->
+            val name = words(c.title)
+            val all = name + words(c.artist)
+            c.id != t.id && kotlin.math.abs(c.seconds - t.seconds) <= margin && title.count { it in name } >= title.size * 0.75 &&
+                (artist.isEmpty() || artist.any { it in all }) && OTHER.none { it in name && it !in words(t.title) }
+        }.sortedBy { kotlin.math.abs(it.seconds - t.seconds) }
+    }
+
+    /** Consulta de reserva, com o mesmo tipo de acesso que o yt-dlp usa para vídeos infantis (ios_producer). */
+    private fun player(id: String): JSONObject {
+        val client = JSONObject().put("clientName", "IOS_PRODUCER").put("clientVersion", SPARE_VERSION).put("deviceMake", "Apple").put("deviceModel", "iPhone16,2")
+            .put("osName", "iPhone").put("osVersion", "18.3.2.22D82").put("hl", "pt").put("gl", "BR")
+        val body = JSONObject().put("context", JSONObject().put("client", client)).put("videoId", id).put("contentCheckOk", true).put("racyCheckOk", true)
+        val req = okhttp3.Request.Builder().url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .header("User-Agent", "com.google.ios.youtubeproducer/$SPARE_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+            .header("X-YouTube-Client-Name", "92").header("X-YouTube-Client-Version", SPARE_VERSION).build()
+        http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw HttpError(r.code)
+            val o = JSONObject(r.body.string())
+            val status = o.getJSONObject("playabilityStatus")
+            check(status.optString("status") == "OK") { status.optString("reason", "recusado") }
+            return o
+        }
+    }
+
+    private fun resolveSpare(id: String): Source {
+        val o = player(id)
+        val master = get(o.getJSONObject("streamingData").getString("hlsManifestUrl"))
+        val lufs = o.optJSONObject("playerConfig")?.optJSONObject("audioConfig")?.optDouble("perceptualLoudnessDb")?.takeIf { !it.isNaN() }?.toFloat()
+        return Source(checkNotNull(audioPlaylist(master)) { "Sem áudio disponível" }, true, if ("YT-EXT-ABSOLUTE-LOUDNESS" in master || lufs == null) gain(master) else gain(lufs))
+    }
+
+    private fun resolveMain(id: String): Source {
         val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$id")
         info.hlsUrl?.takeIf { it.isNotBlank() }?.let { master ->
             runCatching { get(master).let { m -> audioPlaylist(m)?.let { Source(it, true, gain(m)) } } }.getOrNull()?.let { return it }
@@ -151,8 +225,10 @@ object YouTube {
     /** Só abaixa: músicas acima de -14 LUFS descem até lá, como o próprio YouTube faz. */
     fun gain(master: String): Float {
         val lufs = Regex("YT-EXT-ABSOLUTE-LOUDNESS=(-?[0-9.]+)").find(master)?.groupValues?.get(1)?.toFloatOrNull() ?: return 1f
-        return 10f.pow((-14f - lufs) / 20f).coerceIn(0.1f, 1f)
+        return gain(lufs)
     }
+
+    private fun gain(lufs: Float) = 10f.pow((-14f - lufs) / 20f).coerceIn(0.1f, 1f)
 
     /** [base]: pasta dos trechos quando a lista está no aparelho, com nomes de arquivo em vez de links. */
     fun parts(playlist: String, base: String = ""): List<HlsPart> {

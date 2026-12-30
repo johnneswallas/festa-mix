@@ -188,7 +188,7 @@ class MixEngine(private val platform: Platform) {
             try {
                 var fresh = emptyList<Track>()
                 for (s in seeds) {
-                    fresh = unheard(withContext(Dispatchers.IO) { YouTube.recommended(s.id) })
+                    fresh = unheard(withContext(Dispatchers.IO) { try { YouTube.recommended(s.id) } catch (e: java.io.IOException) { throw e } catch (e: Exception) { emptyList() } })
                     if (fresh.isNotEmpty()) break
                 }
                 // Já tocou tudo o que o YouTube recomenda: melhor repetir do que parar.
@@ -305,9 +305,9 @@ class MixEngine(private val platform: Platform) {
 
     private fun fill() {
         if (current.track == null && next.track == null) {
-            take()?.let { fader = active.toFloat(); current.load(it) }
+            take()?.let { fader = active.toFloat(); current.load(it, patience()) }
         }
-        if (current.track != null && next.track == null) take()?.let { next.load(it) }
+        if (current.track != null && next.track == null) take()?.let { next.load(it, patience()) }
     }
 
     /** O outro deck vira o ativo e o antigo recebe a próxima da fila. */
@@ -320,14 +320,37 @@ class MixEngine(private val platform: Platform) {
         changed()
     }
 
-    private fun onFailed(deck: Deck, t: Track) {
-        message = "Não consegui tocar \"${t.title}\". Passei para a próxima."
+    /** Músicas que falharam e quantas tinham carregado até ali. */
+    private val failed = HashMap<String, Int>()
+    private var loaded = 0
+    private var refused = 0
+
+    /** Depois de duas recusas seguidas o problema é a rede ou o YouTube: consulta mais devagar. */
+    private fun patience() = if (refused >= 2) 10_000L else 0L
+
+    /**
+     * Quem falha vai para o fim da fila e só sai dela se falhar de novo depois de outra ter carregado.
+     * Assim uma recusa geral do YouTube não esvazia a fila.
+     */
+    private fun onFailed(deck: Deck, t: Track, reason: String) {
+        refused++
+        val before = failed[t.id]
+        val drop = before != null && loaded > before
+        failed[t.id] = loaded
+        val why = when {
+            "your age" in reason -> "o YouTube exige confirmar a idade"
+            Regex("\\bbot\\b|429|captcha|limitou", RegexOption.IGNORE_CASE).containsMatchIn(reason) -> "o YouTube limitou esta rede por um tempo"
+            "not available" in reason || "unavailable" in reason -> "o YouTube diz que o vídeo não está disponível"
+            else -> reason.take(90).ifEmpty { "erro no áudio" }
+        }
+        message = "\"${t.title}\" não tocou: $why. " + if (drop) "Tirei da fila." else "Foi para o fim da fila."
         deck.clear()
+        if (!drop) queue += t
         if (deck === current && next.track != null) commit() else { mixing = false; gliding = true; changed() }
     }
 
     private fun tick(dt: Long) {
-        decks.forEach { it.tick() }
+        decks.forEach { d -> val was = d.preparing; d.tick(); if (was && d.canPlay) { loaded++; refused = 0 } }
         rescue()
         refill()
         val home = active.toFloat()

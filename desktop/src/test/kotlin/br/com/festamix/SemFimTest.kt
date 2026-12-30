@@ -80,4 +80,19 @@ class SemFimTest {
         assertEquals(two.size, two.map { it.id }.toSet().size); assertFalse("não repete a que tocou", two.drop(1).any { it.id == first.id })
         ui { e.pause(); e.store.endless(false); e.decks.forEach { it.clear() } }
     }
+
+    /** Vídeos que não existem no meio da fila: a boa toca, e as ruins só saem depois da segunda falha. */
+    @Test fun recusaNaoEsvaziaAFila() {
+        assumeTrue(System.getenv("FESTA_ONLINE") == "1"); YouTube.init()
+        val e = engine(); val bad = fake(3)
+        val good = YouTube.search("o jacare foi passear la na lagoa clube do pititico", true).first()
+        ui { e.addAll(bad); e.play() }
+        waitFor("primeira recusa", 30) { e.message?.contains("não tocou") == true }
+        println("RECUSA ${ui { e.message }}")
+        Thread.sleep(12_000); assertEquals("nenhuma some", bad.map { it.id }.toSet(), ui { e.party().map { it.id }.toSet() })
+        ui { e.addNext(good) }
+        waitFor("infantil tocando", 60) { e.current.track?.id == good.id && e.current.started && e.current.position > 500 }
+        assertTrue(ui { e.party().size } in 2..4)
+        ui { e.pause(); e.clearQueue(); e.decks.forEach { it.clear() } }
+    }
 }

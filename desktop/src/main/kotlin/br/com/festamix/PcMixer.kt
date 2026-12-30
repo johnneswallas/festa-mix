@@ -285,7 +285,7 @@ class PcMixer(private val mute: Boolean = false) {
 
         private fun fail(e: Exception) {
             if (closed) return
-            tell { out.stop(); listener.onError(network = e is IOException) }
+            tell { out.stop(); listener.onError(e is IOException, e.message.orEmpty()) }
         }
 
         private fun guard(block: () -> Unit) = try { block() } catch (e: Exception) { fail(e) }

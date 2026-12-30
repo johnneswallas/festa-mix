@@ -167,6 +167,7 @@ private class ExoOutput(context: Context, session: Int, sound: () -> Sound, list
             override fun onPlayerError(error: PlaybackException) = listener.onError(
                 error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                "tocador: ${error.errorCodeName}",
             )
         })
     }

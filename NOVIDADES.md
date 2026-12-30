@@ -1,4 +1,4 @@
-- Fila: botão de ordem aleatória.
-- Fila: botão Sem fim. Quando a fila está acabando, entram músicas recomendadas pelo YouTube, para a festa nunca parar.
-- Busca: nova opção Playlists. Um clique em "+ Fila" põe a playlist inteira.
-- Busca: sugestões do YouTube enquanto você digita.
+- Corrigido: músicas infantis (como as do Clube do Pititico) não tocavam. O app agora tem um segundo caminho no YouTube.
+- Quando o YouTube não libera uma gravação, o app procura e toca outra publicação da mesma música.
+- Corrigido: quando várias músicas eram recusadas, a fila ia sendo esvaziada. Agora elas vão para o fim da fila.
+- O aviso de música que não tocou mostra o motivo.

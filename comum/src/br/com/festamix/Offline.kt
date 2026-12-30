@@ -144,7 +144,7 @@ class Offline(root: File, private val scope: CoroutineScope) {
     }
 
     private suspend fun fetch(t: Track): Long {
-        val source = YouTube.resolve(t.id)
+        val (real, source) = YouTube.open(t)
         check(source.hls) { "Formato sem suporte offline" }
         val list = YouTube.get(source.url)
         check("#EXT-X-KEY" !in list && "#EXT-X-MAP" !in list) { "Formato sem suporte offline" }
@@ -166,7 +166,7 @@ class Offline(root: File, private val scope: CoroutineScope) {
             t.thumb?.let { runCatching { YouTube.bytes(it) }.getOrNull() }?.let { File(temp, COVER).writeBytes(it); size += it.size }
             val meta = t.json().put("gain", source.gain.toDouble()).put("size", size)
             // Todos os tipos de corte: quais pular é decidido na hora de tocar.
-            runCatching { YouTube.segments(t.id, Store.CATEGORIES) }.getOrNull()?.let { all ->
+            runCatching { YouTube.segments(real.id, Store.CATEGORIES) }.getOrNull()?.let { all ->
                 meta.put("segs", JSONArray().also { a -> all.forEach { a.put(JSONObject().put("s", it.start).put("e", it.end).put("c", it.category)) } })
             }
             File(temp, META).writeText(meta.toString())

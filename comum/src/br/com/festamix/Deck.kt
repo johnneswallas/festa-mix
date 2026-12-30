@@ -25,7 +25,7 @@ class Deck(
     private val online: () -> Boolean,
     private val offline: Offline,
     private val cuts: () -> Pair<Long, Long>,
-    private val onFailed: (Deck, Track) -> Unit,
+    private val onFailed: (Deck, Track, String) -> Unit,
 ) {
     var track by mutableStateOf<Track?>(null)
         private set
@@ -65,11 +65,11 @@ class Deck(
     private val output = platform.newOutput(object : Output.Listener {
         override fun onReady() { if (status == DeckStatus.LOADING) becomeReady() }
 
-        override fun onError(network: Boolean) {
+        override fun onError(network: Boolean, reason: String) {
             val t = track ?: return
             if (status == DeckStatus.READY) resumeAt = position
             if (network) noNet = true else failures++
-            if (failures >= MAX_FAILURES) onFailed(this@Deck, t) else fetch(t, 1_000L)
+            if (failures >= MAX_FAILURES) onFailed(this@Deck, t, reason) else fetch(t, 1_000L)
         }
     })
 
@@ -81,11 +81,12 @@ class Deck(
 
     fun volume(v: Float) = output.setVolume(v)
 
-    fun load(t: Track) {
+    /** [wait]: pausa antes de consultar o YouTube, quando ele está recusando tudo. */
+    fun load(t: Track, wait: Long = 0) {
         clear()
         track = t
         duration = t.seconds.coerceAtLeast(0) * 1000
-        fetch(t, 0)
+        fetch(t, wait)
     }
 
     private fun fetch(t: Track, wait: Long) {
@@ -100,21 +101,28 @@ class Deck(
             // Sem a marcação do SponsorBlock a música toca normalmente, só não pula nada.
             val segs = async { known ?: withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, cats) }.getOrNull() } } }
             var source: Source? = local?.source
+            var real = t
             while (source == null) {
                 try {
-                    source = withContext(Dispatchers.IO) { YouTube.resolve(t.id) }
+                    withContext(Dispatchers.IO) { YouTube.open(t) }.let { real = it.first; source = it.second }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // Sem internet, espera voltar em vez de descartar a fila inteira.
                     if (e is IOException) noNet = true
                     if (online() && e !is IOException) failures++
-                    if (failures >= MAX_FAILURES) { onFailed(this@Deck, t); return@launch }
+                    if (failures >= MAX_FAILURES) { onFailed(this@Deck, t, e.message.orEmpty()); return@launch }
                     delay(2_000)
                 }
             }
-            segments = MixPlan.merge(segs.await().orEmpty())
-            output.load(source, resumeAt ?: 0L)
+            var marked = segs.await()
+            if (real.id != t.id) {
+                // Tocando outra publicação da mesma música: os cortes são os dela.
+                track = real
+                marked = withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(real.id, cats) }.getOrNull() } }
+            }
+            segments = MixPlan.merge(marked.orEmpty())
+            output.load(source!!, resumeAt ?: 0L)
         }
     }
 
@@ -183,5 +191,5 @@ class Deck(
         resumeAt = null
     }
 
-    private companion object { const val MAX_FAILURES = 5 }
+    private companion object { const val MAX_FAILURES = 3 }
 }
