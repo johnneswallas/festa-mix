@@ -1,3 +1,7 @@
-- Cache: cada música tocada até o fim fica no aparelho e toca de novo sem consultar o YouTube. Limite de 2 GB, sem contar as baixadas. O botão para limpar fica em Ajustes.
-- Quando o YouTube limita a rede, o app espera antes de tentar de novo, mantém a fila e toca as músicas que já estão no aparelho.
-- Música com bloqueio de idade ou bloqueada pelo YouTube: o app avisa para escolher outra e a tira da fila.
+- Nova aba Minhas músicas: veja as baixadas, o cache e as músicas de cada playlist. Apague ou remova uma, ou selecione várias. Remover da playlist também apaga do aparelho.
+- Trocou de rede, o app tenta na hora. Se o YouTube limitar a rede, ele tenta de novo sozinho.
+- Downloads: 2 músicas ao mesmo tempo com a festa tocando e 4 com ela parada. Continuam com a tela apagada e ao reabrir o app. Nos dados móveis, o app pergunta antes.
+- Música que falha 3 vezes sai da fila e vai para a lista Não tocaram.
+- Playlist do YouTube entra completa, sem o limite de 500.
+- Limpar a fila pede confirmação e dá para desfazer.
+- Cache de até 1.000 músicas. Em Ajustes, um Log para copiar se algo falhar.

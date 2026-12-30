@@ -124,7 +124,14 @@ class AndroidPlatform(private val app: Context, private val engine: () -> MixEng
 
     override fun read(key: String): String? = prefs.getString(key, null)
     override fun write(key: String, value: String) = prefs.edit().putString(key, value).apply()
-    override fun online() = network.activeNetwork != null
+    override fun network() = network.activeNetwork.let { Net(it?.toString(), it != null && network.isActiveNetworkMetered) }
+
+    override fun downloading(on: Boolean) {
+        // Para desligar, o próprio serviço cuida: pará-lo daqui antes de ele abrir derruba o app.
+        if (!on) return
+        // Com o app fora da tela o Android pode recusar; o download segue enquanto ele deixar.
+        try { ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java)) } catch (e: IllegalStateException) { engine().log.add("Android não deixou baixar com a tela apagada: $e") }
+    }
 
     override fun beforePlay(): Boolean {
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false

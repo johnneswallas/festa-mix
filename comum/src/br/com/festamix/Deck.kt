@@ -78,6 +78,7 @@ class Deck(
             val t = track ?: return
             if (status == DeckStatus.READY) resumeAt = position
             if (network) noNet = true else failures++
+            library.log.add("\"${t.title}\" parou: $reason")
             if (failures >= MAX_FAILURES) onFailed(this@Deck, t, reason) else fetch(t, 1_000L)
         }
     })
@@ -103,7 +104,7 @@ class Deck(
         val r = recording ?: return
         recording = null
         val t = track
-        if (t != null && status == DeckStatus.READY && end > start && position >= start + (end - start) * 9 / 10) library.cache.keep(r, t, found)
+        if (t != null && t.id !in library.unwanted && status == DeckStatus.READY && end > start && position >= start + (end - start) * 9 / 10) library.cache.keep(r, t, found)
         else scope.launch(Dispatchers.IO) { r.discard() }
     }
 
@@ -117,7 +118,7 @@ class Deck(
             val cats = categories()
             // Guardada no aparelho: nem usa a internet. Se o arquivo falhou antes, vai pelo YouTube.
             val copy = if (failures == 0) withContext(Dispatchers.IO) { library.open(t.id) } else null
-            if (failures > 0) { library.cache.remove(t.id); library.memory.forget(t.id) }
+            if (failures > 0) { library.cache.remove(setOf(t.id)); library.memory.forget(t.id) }
             // Sem a marcação do SponsorBlock a música toca normalmente, só não pula nada.
             val segs = async { copy?.segments ?: withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, Store.CATEGORIES) }.getOrNull() } } }
             var source: Source? = copy?.source ?: library.memory.address(t.id)
@@ -133,7 +134,7 @@ class Deck(
                         // O gate segura a próxima tentativa; a música continua no deck.
                         Refusal.LIMIT -> continue
                         Refusal.AGE, Refusal.BLOCKED -> { onRefused(this@Deck, t, why); return@launch }
-                        null -> Unit
+                        null -> library.log.add("\"${t.title}\" não abriu: $e")
                     }
                     // Sem internet, espera voltar em vez de descartar a fila inteira.
                     if (e is IOException) noNet = true

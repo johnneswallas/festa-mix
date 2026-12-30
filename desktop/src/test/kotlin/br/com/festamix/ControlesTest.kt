@@ -85,8 +85,8 @@ class ControlesTest {
         fun press(k: List<Key>) = k.forEach { ui { val d = KeyEvent(it, KeyEventType.KeyDown); if (!scene.sendKeyEvent(d)) keys.recover(d); scene.sendKeyEvent(KeyEvent(it, KeyEventType.KeyUp)) }; frames() }
         fun shot(n: String) = System.getenv("FESTA_TELAS")?.let { File(it, "teclas-$n.png").writeBytes(ui { scene.render(t) }.encodeToData()!!.bytes) }
         frames(); shot("0")
-        // Da busca sobe para a aba logo acima, o Equalizador, e entra com Enter.
-        press(listOf(Key.DirectionUp, Key.Enter)); shot("1")
+        // Da busca sobe para a aba logo acima, Minhas músicas; o Equalizador fica à direita dela.
+        press(listOf(Key.DirectionUp, Key.DirectionRight, Key.Enter)); shot("1")
         var n = 0
         while (ui { engine.store.preset } == Sound.NORMAL && n++ < 12) {
             press(listOf(if (n % 2 == 1) Key.DirectionDown else Key.DirectionRight, Key.Enter))
@@ -109,7 +109,7 @@ class ControlesTest {
     @Test fun setasSeguemOClique() {
         val engine = ui { MixEngine(PcPlatform(Files.createTempDirectory("festa").toFile(), PcMixer(mute = true))) }
         val keys = KeyNav()
-        val scene = ui { ImageComposeScene(1240, 780, Density(1f)) { FestaApp(engine, firstTab = 1, keys = keys) } }
+        val scene = ui { ImageComposeScene(1240, 780, Density(1f)) { FestaApp(engine, firstTab = 2, keys = keys) } }
         var t = 0L
         fun frames() = repeat(4) { ui { scene.render(t) }; t += 100_000_000; Thread.sleep(20) }
         fun click(x: Float, y: Float) {
@@ -163,8 +163,8 @@ class ControlesTest {
             }
             File(out, "novo-$n.png").writeBytes(img.encodeToData()!!.bytes); ui { s.close() }
         } }
-        scene(360, 1f, 1, "fila"); scene(360, 1.3f, 1, "fila-letra-grande"); scene(360, 1f, 3, "ajustes"); scene(360, 1f, 1, "playlists"); scene(360, 1.3f, 2, "equalizador")
-        ui { first.decks.forEach { it.clear() } }
+        scene(360, 1f, 1, "fila"); scene(360, 1.3f, 1, "fila-letra-grande"); scene(360, 1f, 4, "ajustes"); scene(360, 1f, 1, "playlists"); scene(360, 1.3f, 3, "equalizador")
+        ui { first.decks.forEach { it.clear() }; first.flush() }
         val again = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true))) }
         assertEquals(found.map { it.id }, ui { again.playlists.all["Minha festa"]!!.map { it.id } })
         ui { again.clearQueue(); again.decks.forEach { it.clear() } }
@@ -180,7 +180,7 @@ class ControlesTest {
         ui { again.load(found.takeLast(2)); again.play() }
         val end = System.nanoTime() + 15_000_000_000
         while (!ui { again.current.position > 1_000 && again.next.canPlay }) { assertTrue("não tocou", System.nanoTime() < end); Thread.sleep(50) }
-        ui { again.pause(); again.decks.forEach { it.clear() }; again.clearOffline() }
+        ui { again.pause(); again.decks.forEach { it.clear() }; again.erase(found.map { it.id }) }
         Thread.sleep(1_000); assertEquals(0, ui { again.offline.saved.size }); assertEquals(0L, ui { again.offline.bytes })
     }
 

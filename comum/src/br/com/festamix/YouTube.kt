@@ -120,26 +120,46 @@ object YouTube {
         return Track(id, i.name, i.uploaderName.orEmpty(), i.duration, cover(i.thumbnails.maxByOrNull { it.height }?.url))
     }
 
-    /** Lê a playlist página por página, sem repetir música, até [max]. */
-    fun playlist(link: Link, max: Int = 500, onPage: (List<Track>) -> Unit) {
+    /**
+     * Lê a playlist inteira, página por página e sem repetir música. Devolve quantas o YouTube diz que ela tem,
+     * ou -1 se não diz: privadas e apagadas contam, mas não vêm.
+     */
+    fun playlist(link: Link, max: Int = Int.MAX_VALUE, onPage: (List<Track>) -> Unit): Long {
         val yt = ServiceList.YouTube
         val mix = link.list!!.startsWith("RD") && link.video != null
         val url = if (mix) "https://www.youtube.com/watch?v=${link.video}&list=${link.list}" else "https://www.youtube.com/playlist?list=${link.list}"
-        // As "mix" do YouTube não têm fim: 50 já dão umas 3 horas.
-        val limit = if (mix) minOf(max, 50) else max
         val info = PlaylistInfo.getInfo(yt, url)
+        // As "mix" do YouTube não têm fim: 50 já dão umas 3 horas.
+        readPages(if (mix) minOf(max, 50) else max, if (mix) 1 else 5, tracks(info.relatedItems), info.nextPage?.takeIf { Page.isValid(it) }, { p ->
+            PlaylistInfo.getMoreItems(yt, url, p).let { m -> tracks(m.items) to m.nextPage?.takeIf { Page.isValid(it) } }
+        }, onPage = onPage)
+        return if (mix) -1 else info.streamCount
+    }
+
+    /** Uma página que falha é pedida de novo, em vez de perder o resto. [empty]: páginas seguidas sem novidade até desistir. */
+    internal fun <P : Any> readPages(limit: Int, empty: Int, first: List<Track>, next: P?, more: (P) -> Pair<List<Track>, P?>, pause: Long = 1_500, onPage: (List<Track>) -> Unit) {
         val seen = HashSet<String>()
-        var items: List<StreamInfoItem> = info.relatedItems
-        var page = info.nextPage
+        var items = first
+        var page = next
+        var idle = 0
         while (true) {
-            val fresh = tracks(items).filter { seen.add(it.id) }
-            onPage(fresh.take(limit - (seen.size - fresh.size)))
-            if (seen.size >= limit || !Page.isValid(page) || (mix && fresh.isEmpty())) return
-            val more = PlaylistInfo.getMoreItems(yt, url, page)
-            items = more.items
-            page = more.nextPage
+            val fresh = items.filter { seen.size < limit && seen.add(it.id) }
+            onPage(fresh)
+            idle = if (fresh.isEmpty()) idle + 1 else 0
+            val at = page
+            if (seen.size >= limit || at == null || idle >= empty) return
+            var tries = 0
+            while (true) try { more(at).let { items = it.first; page = it.second }; break } catch (e: Exception) {
+                if (++tries >= 5) throw e
+                Thread.sleep(pause * tries)
+                // Quem pediu pode ter desistido enquanto isso.
+                onPage(emptyList())
+            }
         }
     }
+
+    /** As conexões abertas eram da rede antiga e só dariam erro depois de muita espera. */
+    fun networkChanged() = http.connectionPool.evictAll()
 
     /** As capas do YouTube Music vêm minúsculas; o tamanho faz parte do endereço. */
     fun cover(url: String?): String? = url?.replace(Regex("=w\\d+-h\\d+"), "=w544-h544")

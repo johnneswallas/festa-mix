@@ -34,19 +34,20 @@ class DefaultDevice {
             call(device.value, 2) // Release
         }
     }
+}
 
-    private fun call(self: Pointer, method: Int, vararg args: Any): Int {
-        val address = self.getPointer(0).getPointer(method * com.sun.jna.Native.POINTER_SIZE.toLong())
-        return Function.getFunction(address).invokeInt(arrayOf<Any?>(self, *args))
-    }
+/** Chama o método de número [method] de um objeto COM. */
+internal fun call(self: Pointer, method: Int, vararg args: Any?): Int {
+    val address = self.getPointer(0).getPointer(method * com.sun.jna.Native.POINTER_SIZE.toLong())
+    return Function.getFunction(address).invokeInt(arrayOf<Any?>(self, *args))
+}
 
-    private fun guid(s: String): Memory {
-        val u = UUID.fromString(s)
-        return Memory(16).apply {
-            setInt(0, (u.mostSignificantBits ushr 32).toInt())
-            setShort(4, (u.mostSignificantBits ushr 16).toShort())
-            setShort(6, u.mostSignificantBits.toShort())
-            for (i in 0 until 8) setByte(8L + i, (u.leastSignificantBits ushr (56 - i * 8)).toByte())
-        }
+internal fun guid(s: String): com.sun.jna.Memory {
+    val u = UUID.fromString(s)
+    return com.sun.jna.Memory(16).apply {
+        setInt(0, (u.mostSignificantBits ushr 32).toInt())
+        setShort(4, (u.mostSignificantBits ushr 16).toShort())
+        setShort(6, u.mostSignificantBits.toShort())
+        for (i in 0 until 8) setByte(8L + i, (u.leastSignificantBits ushr (56 - i * 8)).toByte())
     }
 }

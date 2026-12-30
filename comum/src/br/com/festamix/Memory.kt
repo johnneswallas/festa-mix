@@ -83,28 +83,47 @@ class Memory(root: File, private val scope: CoroutineScope) {
 }
 
 /**
- * Porta única dos pedidos de música ao YouTube: um por vez e, se ele disser que a rede fez acessos demais,
- * ninguém pergunta de novo até passar o tempo de espera, que cresce a cada recusa. Use só na thread principal.
+ * Porta única dos pedidos de música ao YouTube: um por vez, com quem vai tocar na frente dos downloads, que ainda
+ * esperam [calm] ms entre um e outro. Se ele disser que a rede fez acessos demais, ninguém pergunta até passar a
+ * espera, que cresce a cada recusa. Trocar de rede zera a espera. Use só na thread principal.
  */
-class Gate(private val waits: List<Long> = listOf(60_000, 120_000, 300_000, 600_000), private val onLimit: (Long) -> Unit) {
-    private val one = Mutex()
+class Gate(private val waits: List<Long> = listOf(60_000, 120_000, 300_000, 600_000), private val calm: Long = 3_000, private val onLimit: (Long) -> Unit) {
     private var step = 0
     private var until by mutableLongStateOf(0L)
+    private var free = 0L
+    private var busy = false
+    private var urgent = 0
+    private var network = 0
 
-    val closed get() = until > System.currentTimeMillis()
+    private fun now() = System.currentTimeMillis()
 
-    suspend fun <T> pass(ask: suspend () -> T): T = one.withLock {
-        while (closed) delay((until - System.currentTimeMillis()).coerceIn(10, 1_000))
+    val closed get() = until > now()
+
+    /** Outra rede: o bloqueio era da anterior. */
+    fun reset() { step = 0; until = 0; network++ }
+
+    suspend fun <T> pass(first: Boolean = true, ask: suspend () -> T): T {
+        if (first) urgent++
         try {
-            ask().also { step = 0; until = 0 }
+            while (busy || closed || (!first && (urgent > 0 || now() < free))) delay(100)
+            busy = true
+        } finally {
+            if (first) urgent--
+        }
+        val from = network
+        try {
+            return ask().also { if (from == network) { step = 0; until = 0 } }
         } catch (e: Exception) {
-            if (YouTube.refusal(e) == Refusal.LIMIT) {
+            if (YouTube.refusal(e) == Refusal.LIMIT && from == network) {
                 val wait = waits[step.coerceAtMost(waits.lastIndex)]
                 step++
-                until = System.currentTimeMillis() + wait
+                until = now() + wait
                 onLimit(wait)
             }
             throw e
+        } finally {
+            busy = false
+            free = now() + calm
         }
     }
 }

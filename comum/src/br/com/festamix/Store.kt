@@ -111,16 +111,12 @@ class Store(private val platform: Platform) {
 
     fun categories(): List<String> = (if (skipAds) ADS else emptyList()) + (if (skipTalk) TALK else emptyList())
 
-    fun saveQueue(tracks: List<Track>) {
-        val a = JSONArray()
-        tracks.forEach { a.put(it.json()) }
-        save("queue", a)
-    }
+    /** Músicas que falharam várias vezes e saíram da fila. */
+    fun saveUnplayed(tracks: List<Track>) = save("unplayed", tracks.json())
+    fun loadUnplayed() = tracksOf(platform.read("unplayed"))
 
-    fun loadQueue(): List<Track> = runCatching {
-        val a = JSONArray(platform.read("queue") ?: "[]")
-        (0 until a.length()).map { trackOf(a.getJSONObject(it)) }
-    }.getOrDefault(emptyList())
+    /** Até a 1.1.11 a fila ficava junto dos ajustes; agora tem arquivo próprio. */
+    fun oldQueue(): List<Track> = tracksOf(platform.read("queue")).also { if (it.isNotEmpty()) save("queue", "[]") }
 
     companion object {
         private const val FADE = 8f

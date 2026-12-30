@@ -34,6 +34,14 @@ abstract class Songs(root: File, name: String, protected val scope: CoroutineSco
     var bytes by mutableLongStateOf(0L)
         protected set
 
+    /** Já leu a pasta. */
+    protected var ready = false
+        private set
+    val sizes = mutableStateMapOf<String, Long>()
+
+    /** Apagadas da lista, mas ainda tocando: o arquivo sai em [sweep]. */
+    private val later = HashSet<String>()
+
     init {
         val began = System.currentTimeMillis()
         scope.launch {
@@ -44,11 +52,43 @@ abstract class Songs(root: File, name: String, protected val scope: CoroutineSco
                     else runCatching { JSONObject(File(d, META).readText()).let { trackOf(it) to it.getLong("size") } }.getOrNull()
                 }
             }
-            found.forEach { (t, size) -> added(t, size) }
+            // Uma que acabou de ser gravada tem dados mais novos.
+            found.forEach { (t, size) -> if (!has(t.id)) added(t, size) }
+            ready = true
         }
     }
 
-    protected fun added(t: Track, size: Long) { if (saved.put(t.id, t) == null) bytes += size }
+    protected fun added(t: Track, size: Long) {
+        later -= t.id
+        saved[t.id] = t
+        bytes += size - (sizes.put(t.id, size) ?: 0L)
+    }
+
+    /** Apaga do aparelho. As que estão em [inUse] somem da lista já, e o arquivo sai quando pararem de tocar. */
+    open fun remove(ids: Collection<String>, inUse: Set<String> = emptySet()) {
+        val gone = ids.filter { saved.remove(it) != null }
+        gone.forEach { bytes -= sizes.remove(it) ?: 0L }
+        val (wait, now) = gone.partition { it in inUse }
+        later += wait
+        erase(now)
+    }
+
+    fun sweep(inUse: Set<String>) {
+        if (later.isEmpty()) return
+        val now = later.filter { it !in inUse }
+        later -= now.toSet()
+        erase(now)
+    }
+
+    private fun erase(ids: List<String>) {
+        if (ids.isEmpty()) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                // Tira do nome definitivo primeiro: se baixar de novo ao mesmo tempo, a cópia nova não é apagada.
+                ids.map { File(dir, it) to File(dir, "$it-${System.nanoTime()}$TEMP") }.forEach { (d, t) -> (if (d.renameTo(t)) t else d).deleteRecursively() }
+            }
+        }
+    }
 
     fun has(id: String) = id in saved
 
@@ -85,17 +125,6 @@ abstract class Songs(root: File, name: String, protected val scope: CoroutineSco
 
     fun record(source: Source) = Recording(dir, source)
 
-    /** Apaga tudo, menos o que está nos decks. */
-    open fun clear(keep: Set<String>) {
-        val gone = saved.keys.filter { it !in keep }
-        gone.forEach { saved.remove(it) }
-        scope.launch {
-            bytes = withContext(Dispatchers.IO) {
-                gone.forEach { File(dir, it).deleteRecursively() }
-                saved.keys.toList().sumOf(::sizeOf)
-            }
-        }
-    }
 }
 
 /**
@@ -166,36 +195,25 @@ class Recording(private val dir: File, private val source: Source) : Sink {
 }
 
 /** O que já tocou até o fim, para tocar de novo sem consultar o YouTube. Quem não toca há mais tempo sai primeiro. */
-class Cache(root: File, scope: CoroutineScope, private val limit: Long = LIMIT, private val inUse: () -> Set<String>) : Songs(root, "cache", scope) {
+class Cache(root: File, scope: CoroutineScope, private val limit: Int = LIMIT, private val inUse: () -> Set<String>) : Songs(root, "cache", scope) {
     override fun open(id: String) = super.open(id)?.also { touch(id) }
 
     fun keep(r: Recording, t: Track, segments: List<Segment>?) {
         scope.launch {
             val size = withContext(Dispatchers.IO) { runCatching { check(dir.apply { mkdirs() }.usableSpace > RESERVE); r.finish(t, segments) }.getOrElse { r.discard(); null } } ?: return@launch
             added(t.copy(auto = false), size)
-            trim()
+            if (saved.size > limit) trim()
         }
-    }
-
-    fun remove(id: String) {
-        if (saved.remove(id) == null) return
-        scope.launch { bytes -= withContext(Dispatchers.IO) { sizeOf(id).also { File(dir, id).deleteRecursively() } } }
     }
 
     private suspend fun trim() {
-        if (bytes <= limit) return
         val ids = saved.keys - inUse()
-        val old = withContext(Dispatchers.IO) { ids.map { Triple(it, lastUse(it), sizeOf(it)) }.sortedBy { it.second } }
-        for ((id, _, size) in old) {
-            if (bytes <= limit) break
-            if (saved.remove(id) == null) continue
-            bytes -= size
-            withContext(Dispatchers.IO) { File(dir, id).deleteRecursively() }
-        }
+        val old = withContext(Dispatchers.IO) { ids.map { it to lastUse(it) }.sortedBy { it.second } }
+        remove(old.take((saved.size - limit).coerceAtLeast(0)).map { it.first }, inUse())
     }
 
     private companion object {
-        const val LIMIT = 2_000_000_000L
+        const val LIMIT = 1_000
         /** Espaço que o aparelho precisa manter livre. */
         const val RESERVE = 500_000_000L
     }

@@ -62,7 +62,7 @@ class PartyTest {
         assertEquals(listOf(found[2].id, found[3].id), ui { engine.queue.map { it.id } })
 
         System.getenv("FESTA_TELAS")?.let { out ->
-            for ((name, w, tab) in listOf(Triple("pc-equalizador", 1240, 1), Triple("pc-ajustes", 1240, 2), Triple("celular-equalizador", 400, 2))) ui {
+            for ((name, w, tab) in listOf(Triple("pc-equalizador", 1240, 2), Triple("pc-ajustes", 1240, 3), Triple("celular-equalizador", 400, 3))) ui {
                 ImageComposeScene(w, 780, Density(1f)) { FestaApp(engine, firstTab = tab) }
             }.let { scene ->
                 var img = ui { scene.render(0) }
@@ -113,7 +113,7 @@ class PartyTest {
         assertEquals(still, ui { engine.current.position })
         ui { engine.play(); engine.mixNow() }
         waitFor("mixar agora", 15) { engine.current.track?.id == found[2].id }
-        assertEquals(listOf(found[2].id, found[3].id), Store(PcPlatform(dir, mixer)).loadQueue().map { it.id })
+        assertEquals(listOf(found[2].id, found[3].id), ui { engine.flush(); tracksOf(File(dir, "fila.json").readText()) }.map { it.id })
         // Ajustes: a próxima, ainda parada, vai na hora para o novo começo; e o equalizador salvo volta ao reabrir.
         waitFor("quarta preparada", 25) { engine.next.canPlay }
         ui { engine.store.start(12f); engine.store.end(5f); engine.recut() }

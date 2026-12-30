@@ -15,43 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sound.sampled.SourceDataLine
 
-/** Cache, bloqueio de idade e bloqueio da rede, com um YouTube de mentira neste computador: não usa a internet. */
-class CacheTest {
-    private fun <T> ui(b: () -> T): T = runBlocking { withContext(Dispatchers.Main) { b() } }
-    private val dir = Files.createTempDirectory("festa").toFile()
-
-    private fun waitFor(what: String, seconds: Int, check: () -> Boolean) {
-        val limit = System.nanoTime() + seconds * 1_000_000_000L
-        while (!ui(check)) { assertTrue("Demorou demais: $what", System.nanoTime() < limit); Thread.sleep(30) }
-    }
-
-    /** Quadro AAC mudo, estéreo, 44,1 kHz. */
-    private val part = run {
-        val body = byteArrayOf(0x21, 0x00, 0x49, 0x90.toByte(), 0x02, 0x19, 0x00, 0x23, 0x80.toByte())
-        val n = body.size + 7
-        val head = byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, (0x80 or (n shr 11)).toByte(), (n shr 3).toByte(), (((n and 7) shl 5) or 0x1F).toByte(), 0xFC.toByte())
-        ByteArray(215 * n) { val i = it % n; if (i < 7) head[i] else body[i - 7] }
-    }
-    private val files = AtomicInteger()
-    private val hits = ConcurrentHashMap<String, Int>()
-    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-        createContext("/") { x ->
-            val path = x.requestURI.path
-            val base = "http://127.0.0.1:${address.port}"
-            hits.merge(path, 1, Int::plus); files.incrementAndGet()
-            val b = if (path.endsWith(".m3u8")) ("#EXTM3U\n#EXT-X-TARGETDURATION:5\n" + (0 until 8).joinToString("") { "#EXTINF:4.992,\n$base${path.removeSuffix("lista.m3u8")}$it\n" }).toByteArray() else part
-            x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.use { it.write(b) }
-        }
-        start()
-    }
-
-    private fun source(id: String) = Source("http://127.0.0.1:${server.address.port}/expire/${System.currentTimeMillis() / 1000 + 21_600}/$id/lista.m3u8", true, 0.5f)
-    private fun track(id: String) = Track(id.padEnd(11, '_'), "Musica $id", "Teste", 40, null)
-    private fun engine(waits: List<Long>? = null, limit: Long? = null) = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true, output = { fakeLine() })), waits, limit) }
-    private fun MixEngine.quit() = ui { pause(); clearQueue(); decks.forEach { it.clear() } }
-
-    @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask }
-
+/** Cache, bloqueio de idade e bloqueio da rede. */
+class CacheTest : Simulado() {
     @Test fun segundaVezNaoConsultaOYouTube() {
         YouTube.resolver = { source(it) }
         val a = track("a"); val b = track("b"); val e = engine()
@@ -85,12 +50,12 @@ class CacheTest {
 
     @Test fun cacheRespeitaOLimite() {
         YouTube.resolver = { source(it) }
-        val e = engine(limit = part.size * 8 * 2L + 1_000)
+        val e = engine(limit = 2)
         ui {
             for (id in listOf("a", "b", "c")) e.cache.keep(e.cache.record(source(track(id).id)), track(id), emptyList())
         }
         waitFor("só duas cabem", 15) { e.cache.saved.size == 2 && File(dir, "cache").list()!!.size == 2 }
-        assertTrue(ui { e.cache.bytes } <= part.size * 8 * 2L + 1_000); e.quit()
+        assertEquals(ui { e.cache.sizes.values.sum() }, ui { e.cache.bytes }); e.quit()
     }
 
     @Test fun bloqueadaAvisaESaiDaFila() {
@@ -116,7 +81,7 @@ class CacheTest {
         ui { e.cache.keep(e.cache.record(source(saved.id)), saved, emptyList()) }; waitFor("guardada", 10) { e.cache.has(saved.id) }
         val before = YouTube.asked
         ui { e.addAll(listOf(x, y, saved)); e.play() }
-        waitFor("aviso", 5) { e.message?.contains("limitou esta rede") == true }
+        waitFor("anotado no log, sem aviso na tela", 5) { e.log.lines.any { "limitou esta rede" in it } && e.message == null }
         waitFor("toca a do aparelho", 12) { e.current.track?.id == saved.id && e.current.started }
         assertEquals("nada se perde", setOf(x.id, y.id, saved.id), ui { e.party().map { it.id }.toSet() })
         Thread.sleep(3_000)
@@ -139,32 +104,3 @@ class CacheTest {
     }
 }
 
-/** Placa de som de mentira, que anda no tempo real: o servidor do GitHub não tem nenhuma. */
-fun fakeLine(): SourceDataLine {
-    val lock = Any()
-    var size = 0; var written = 0L; var base = 0L; var since = 0L
-    fun played() = if (since == 0L) base else minOf(written, base + (System.nanoTime() - since) * 441 / 10_000_000 * 4)
-    fun hold() { base = played(); since = 0 }
-    return Proxy.newProxyInstance(SourceDataLine::class.java.classLoader, arrayOf(SourceDataLine::class.java)) { _, m, args ->
-        when (m.name) {
-            "open" -> { size = args!![1] as Int; null }
-            "start" -> synchronized(lock) { if (since == 0L) since = System.nanoTime(); null }
-            "stop", "close" -> synchronized(lock) { hold(); null }
-            "flush" -> synchronized(lock) { hold(); written = base; null }
-            "getBufferSize" -> size
-            "available" -> synchronized(lock) { size - (written - played()).toInt() }
-            "getLongFramePosition" -> synchronized(lock) { played() / 4 }
-            "write" -> {
-                val n = args!![2] as Int
-                while (synchronized(lock) { size - (written - played()) < n }) Thread.sleep(2)
-                synchronized(lock) {
-                    // Ficou vazia: o relógio recomeça daqui, sem compensar o tempo parado.
-                    if (since != 0L && played() == written) { base = written; since = System.nanoTime() }
-                    written += n
-                }
-                n
-            }
-            else -> throw UnsupportedOperationException(m.name)
-        }
-    } as SourceDataLine
-}

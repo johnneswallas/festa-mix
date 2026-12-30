@@ -37,7 +37,7 @@ class SemFimTest {
             e.queue += Track("auto-000001", "Auto", "", 200, null, true)
             e.add(Track("minha-00001", "Minha", "", 200, null)); assertTrue(e.queue.last().auto); assertEquals("minha-00001", e.queue[40].id)
             e.shuffle(true); assertTrue(e.queue.last().auto)
-            e.decks.forEach { it.clear() }
+            e.flush(); e.decks.forEach { it.clear() }
         }
         val again = engine()
         assertTrue(ui { again.store.shuffle && again.party().last().auto })
@@ -81,18 +81,13 @@ class SemFimTest {
         ui { e.pause(); e.store.endless(false); e.decks.forEach { it.clear() } }
     }
 
-    /** Vídeos que não existem no meio da fila: a boa toca, e as ruins só saem depois da segunda falha. */
-    @Test fun recusaNaoEsvaziaAFila() {
+    /** Mais de 500 músicas, que era o limite antigo. */
+    @Test fun playlistGrandeVemInteira() {
         assumeTrue(System.getenv("FESTA_ONLINE") == "1"); YouTube.init()
-        val e = engine(); val bad = fake(3)
-        val good = YouTube.search("o jacare foi passear la na lagoa clube do pititico", true).first()
-        ui { e.addAll(bad); e.play() }
-        waitFor("primeira recusa", 30) { e.message?.contains("não tocou") == true }
-        println("RECUSA ${ui { e.message }}")
-        Thread.sleep(12_000); assertEquals("nenhuma some", bad.map { it.id }.toSet(), ui { e.party().map { it.id }.toSet() })
-        ui { e.addNext(good) }
-        waitFor("infantil tocando", 60) { e.current.track?.id == good.id && e.current.started && e.current.position > 500 }
-        assertTrue(ui { e.party().size } in 2..4)
-        ui { e.pause(); e.clearQueue(); e.decks.forEach { it.clear() } }
+        val big = listOf("sertanejo as melhores 1000 músicas", "1000 músicas anos 80 90", "best songs of all time 1000").firstNotNullOf { q -> YouTube.searchPlaylists(q).filter { it.count in 600..1_500 }.minByOrNull { it.count } }
+        val got = mutableListOf<Track>(); var pages = 0
+        val declared = YouTube.playlist(big.link) { got += it; pages++ }
+        println("SEM FIM playlist grande: anunciada=${big.count} declarada=$declared vieram=${got.size} páginas=$pages")
+        assertTrue(got.size > 500); assertEquals(got.size, got.map { it.id }.toSet().size)
     }
 }

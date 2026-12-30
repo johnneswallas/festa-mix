@@ -4,7 +4,7 @@ Mixer de festa para **PC (Windows)** e Android. Você busca músicas no YouTube,
 
 - Dois decks (A e B): enquanto um toca, o outro já deixa a próxima música carregada.
 - Adicione, reordene e remova músicas da fila com a festa rolando.
-- Cole links de vídeos ou playlists inteiras (até 500 músicas).
+- Cole links de vídeos ou playlists inteiras, de qualquer tamanho.
 - Escolha onde cada música começa e termina. Passagem automática de 1 a 30 s, botão **Mixar agora** ou crossfader na mão.
 - Só áudio e capa, sem vídeo e sem anúncios. Não usa conta Google nem microG.
 - Pula patrocínio, introdução e falação marcados pela comunidade [SponsorBlock](https://sponsor.ajay.app).
@@ -14,8 +14,11 @@ Mixer de festa para **PC (Windows)** e Android. Você busca músicas no YouTube,
 - A fila fica salva se o app fechar. Dá para salvar playlists com nome (fila e decks) e baixar as músicas para tocar sem internet.
 - Pesquise playlists e ponha todas as músicas na fila com um clique, com ordem aleatória se quiser.
 - **Sem fim**: quando a fila está acabando, entram as recomendadas do YouTube.
-- Cada música tocada até o fim fica no cache do aparelho (até 2 GB, sem contar as baixadas) e toca de novo sem consultar o YouTube.
+- Cada música tocada até o fim fica no cache do aparelho (até 1.000 músicas, sem contar as baixadas) e toca de novo sem consultar o YouTube.
 - Sem internet, ou quando o YouTube limita a rede, as músicas que já estão no aparelho passam na frente para a festa não parar.
+- Aba **Minhas músicas**: baixadas, cache e músicas de cada playlist, com apagar uma ou várias.
+- Downloads em paralelo (2 com a festa tocando, 4 com ela parada), que continuam com a tela apagada. Nos dados móveis, o app pergunta antes.
+- Música que falha 3 vezes sai da fila e vai para a lista **Não tocaram**.
 - Música com bloqueio de idade ou bloqueada pelo YouTube não toca: o app avisa para escolher outra.
 - No Android, a música pode continuar tocando com a câmera aberta (Ajustes).
 

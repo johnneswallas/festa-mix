@@ -2,6 +2,9 @@ package br.com.festamix
 
 import java.io.File
 
+/** [id] muda quando a rede muda e é nulo sem internet; [metered] é dados móveis ou rede marcada como limitada. */
+data class Net(val id: String?, val metered: Boolean)
+
 /** O que muda entre o PC e o Android. */
 interface Platform {
     /** Versão instalada, como "1.1.7"; nula quando roda direto do código. */
@@ -12,7 +15,10 @@ interface Platform {
     fun setSound(sound: Sound)
     fun read(key: String): String?
     fun write(key: String, value: String)
-    fun online(): Boolean
+    /** A rede em uso agora. Pode demorar: chame fora da thread principal. */
+    fun network(): Net
+    /** Android: mantém o app acordado enquanto baixa, com a tela apagada. */
+    fun downloading(on: Boolean)
     /** Devolve false se o sistema não liberar o áudio agora. */
     fun beforePlay(): Boolean
     fun afterPause()

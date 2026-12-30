@@ -24,4 +24,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) (application as App).engine.updater.check(true)
         setContent { FestaApp((application as App).engine, WindowInsets.isImeVisible) }
     }
+
+    override fun onStart() { super.onStart(); (application as App).engine.wake() }
+
+    /** Daqui em diante o Android pode encerrar o app sem avisar. */
+    override fun onStop() { (application as App).engine.flush(); super.onStop() }
 }

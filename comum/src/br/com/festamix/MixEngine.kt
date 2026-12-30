@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import kotlin.math.abs
 
 /**
@@ -20,21 +21,26 @@ import kotlin.math.abs
  * Tudo passa pelo [fader]: a mixagem automática apenas o move sozinha.
  * Use só na thread principal.
  */
-class MixEngine(private val platform: Platform, waits: List<Long>? = null, cacheLimit: Long? = null) {
+class MixEngine(private val platform: Platform, waits: List<Long>? = null, cacheLimit: Int? = null, calm: Long = 3_000) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val version get() = platform.version
+    val system get() = if (platform.installer == ".apk") "Android" else "PC"
     val store = Store(platform)
     val updater = Updater(platform, scope)
     val playlists = Playlists(platform.data())
+    val log = Log(platform.data(), scope)
+    /** Nula até a primeira leitura. */
+    private var net by mutableStateOf<Net?>(null)
+    private val saver = Saver(java.io.File(platform.data(), "fila.json"), scope)
     val memory = Memory(platform.data(), scope)
-    val gate = (::limited).let { if (waits == null) Gate(onLimit = it) else Gate(waits, it) }
+    val gate = (::limited).let { if (waits == null) Gate(calm = calm, onLimit = it) else Gate(waits, calm, it) }
     val cache = (::inDecks).let { if (cacheLimit == null) Cache(platform.data(), scope, inUse = it) else Cache(platform.data(), scope, cacheLimit, it) }
-    val offline = Offline(platform.data(), scope, cache, memory, gate)
-    private val library = Library(offline, cache, memory, gate)
+    val offline = Offline(platform.data(), scope, cache, memory, gate, log, { net }) { if (net?.metered == true) 1 else if (playing) 2 else 4 }
+    private val library = Library(offline, cache, memory, gate, log)
     val othersPause get() = platform.othersPause
     val queue = mutableStateListOf<Track>()
-    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, library, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed, ::onRefused) }
+    val decks = List(2) { Deck(platform, scope, store::categories, ::online, library, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed, ::onRefused) }
 
     var active by mutableIntStateOf(0)
         private set
@@ -58,9 +64,28 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private var interrupted = false
 
     init {
-        queue += store.loadQueue()
+        queue += saver.read()?.let(::tracksOf) ?: store.oldQueue()
         fill()
         scope.launch {
+            yield()
+            while (true) {
+                val now = withContext(Dispatchers.IO) { runCatching { platform.network() }.getOrNull() }
+                if (now != null && now != net) {
+                    val old = net
+                    net = now
+                    if (old != null && old.id != now.id) {
+                        log.add(if (now.id == null) "Sem internet" else "Rede mudou" + if (now.metered) " (dados móveis)" else "")
+                        gate.reset()
+                        noNetUntil = 0
+                        withContext(Dispatchers.IO) { YouTube.networkChanged() }
+                    }
+                }
+                delay(2_000)
+            }
+        }
+        scope.launch {
+            // Espera o resto da classe existir.
+            yield()
             var last = System.nanoTime() / 1_000_000
             while (true) {
                 val now = System.nanoTime() / 1_000_000
@@ -135,7 +160,10 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
 
     private fun inDecks(): Set<String> = decks.mapNotNull { it.track?.id }.toSet()
 
-    private fun limited(wait: Long) { message = "O YouTube limitou esta rede. Nova tentativa em ${(wait / 60_000).coerceAtLeast(1)} min." }
+    private fun online() = net == null || net?.id != null
+
+    /** Só no log: o app tenta de novo sozinho. */
+    private fun limited(wait: Long) = log.add("O YouTube limitou esta rede. Nova tentativa em ${wait / 1000} s")
 
     private fun explain(t: Track, why: Refusal) {
         message = if (why == Refusal.AGE) "\"${t.title}\" tem bloqueio de idade e não pode ser tocada. Escolha outra."
@@ -152,6 +180,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     /** O YouTube não libera esta música: avisa, tira da fila e segue. */
     private fun onRefused(deck: Deck, t: Track, why: Refusal) {
         memory.refuse(t.id, why)
+        log.add("\"${t.title}\" recusada: $why")
         queue.removeAll { it.id == t.id }
         explain(t, why)
         deck.clear()
@@ -160,7 +189,42 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
 
     fun cover(t: Track): Any? = library.cover(t.id) ?: t.thumb
 
-    fun clearCache() = cache.clear(inDecks())
+    fun clearCache() = eraseCached(cache.saved.keys.toList())
+
+    private fun unwanted(ids: Collection<String>): Set<String> = inDecks().also { d -> library.unwanted += ids.filter { it in d } }
+
+    fun eraseCached(ids: Collection<String>) = cache.remove(ids, unwanted(ids))
+
+    /** Apaga do aparelho, baixada ou do cache. A que está tocando some quando terminar. */
+    fun erase(ids: Collection<String>) { val used = unwanted(ids); offline.remove(ids, used); cache.remove(ids, used) }
+
+    /** Das músicas [ids] da playlist, as que nenhuma outra playlist usa. */
+    fun only(name: String, ids: Collection<String>): List<String> {
+        val others = playlists.all.filterKeys { it != name }.values.flatMapTo(HashSet()) { l -> l.map { it.id } }
+        return ids.filter { it !in others }
+    }
+
+    fun size(id: String) = offline.sizes[id] ?: cache.sizes[id] ?: 0L
+
+    /** Tira da playlist e apaga do aparelho. Uma playlist que ficou vazia some. */
+    fun removeFromPlaylist(name: String, ids: Collection<String>) {
+        val gone = ids.toSet()
+        val mine = only(name, gone)
+        val left = playlists.all[name].orEmpty().filter { it.id !in gone }
+        if (if (left.isEmpty()) playlists.delete(name) else playlists.save(name, left)) erase(mine) else message = "Não consegui gravar. Confira o espaço livre."
+    }
+
+    /** Falharam várias vezes e saíram da fila. */
+    val unplayed = mutableStateListOf<Track>().apply { addAll(store.loadUnplayed()) }
+
+    fun forgetUnplayed(ids: Collection<String>) { val gone = ids.toSet(); unplayed.removeAll { it.id in gone }; store.saveUnplayed(unplayed) }
+
+    fun retry(ids: Collection<String>) {
+        val again = unplayed.filter { it.id in ids }
+        ids.forEach { failed.remove(it) }
+        forgetUnplayed(ids)
+        load(again)
+    }
 
     private fun repeated(t: Track): Boolean {
         val place = where(t.id)
@@ -190,11 +254,15 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
 
     /** Acrescenta só as que ainda não estão na fila nem nos decks; devolve quantas entraram, com os uids em [uids]. */
     fun addAll(tracks: List<Track>, uids: MutableSet<Long>? = null): Int {
-        val fresh = tracks.filter { where(it.id) == null && (memory.refused(it.id) == null || library.has(it.id)) }.distinctBy { it.id }
+        val here = party().mapTo(HashSet()) { it.id }
+        val fresh = tracks.filter { it.id !in here && (memory.refused(it.id) == null || library.has(it.id)) }.distinctBy { it.id }
         fresh.forEach { insert(it); uids?.add(it.uid) }
         changed()
         return fresh.size
     }
+
+    /** Quantas destas o YouTube já recusou, e por isso não entram na fila. */
+    fun refused(tracks: List<Track>) = tracks.count { memory.refused(it.id) != null && !library.has(it.id) }
 
     /** Tira o que entrou junto, menos o que já está tocando. */
     fun undo(uids: Set<Long>) {
@@ -266,8 +334,6 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         message = if (n == 0) "Essas músicas já estão na fila ou nos decks." else "$n ${if (n == 1) "música entrou" else "músicas entraram"} na fila."
     }
 
-    fun clearOffline() = offline.clear(inDecks())
-
     /** Aplica na hora os cortes de início e fim escolhidos nos ajustes. */
     fun recut() = decks.forEach { it.recut() }
 
@@ -302,18 +368,43 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     /** Tira a música preparada no deck que não está tocando. */
     fun eject() { if (!next.started) { waiting = false; next.clear(); changed() } }
 
-    fun clearQueue() { queue.clear(); store() }
+    /** A fila que acabou de ser limpa, enquanto ainda dá para desfazer. */
+    var cleared by mutableStateOf<List<Track>>(emptyList())
+        private set
+
+    fun clearQueue() {
+        val old = queue.toList()
+        cleared = old
+        queue.clear()
+        store()
+        scope.launch { delay(15_000); if (cleared === old) cleared = emptyList() }
+    }
+
+    fun unclear() {
+        val here = party().mapTo(HashSet()) { it.uid }
+        queue.addAll(0, cleared.filter { it.uid !in here })
+        cleared = emptyList()
+        changed()
+    }
 
     private fun changed() { fill(); store() }
 
-    private fun store() = store.saveQueue(party())
+    private fun store() { val now = party(); saver.save { now.json() } }
+
+    /** O app vai fechar: grava o que ainda estava esperando. */
+    fun flush() { saver.flush(); offline.flush(); log.flush() }
+
+    /** O app voltou para a tela: agora o Android deixa ligar o serviço de download. */
+    fun wake() { told = false }
+
+    private var told = false
 
     private var noNetUntil = 0L
 
     /** A próxima da fila; sem internet ou com a rede bloqueada, a primeira que já estiver no aparelho. */
     private fun take(): Track? {
         if (queue.isEmpty()) return null
-        val i = if (!library.empty && (gate.closed || System.nanoTime() / 1_000_000 < noNetUntil || !platform.online())) queue.indexOfFirst { library.has(it.id) } else 0
+        val i = if (!library.empty && (gate.closed || System.nanoTime() / 1_000_000 < noNetUntil || !online())) queue.indexOfFirst { library.has(it.id) } else 0
         return queue.removeAt(i.coerceAtLeast(0))
     }
 
@@ -321,6 +412,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private fun rescue() {
         val d = decks.firstOrNull { it.stuck } ?: return
         val t = d.track ?: return
+        if (System.nanoTime() / 1_000_000 >= noNetUntil) log.add("\"${t.title}\" demorou para carregar; procurando uma do aparelho")
         noNetUntil = System.nanoTime() / 1_000_000 + 60_000
         if (d === current && next.canPlay) {
             val began = d.started
@@ -358,8 +450,8 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         changed()
     }
 
-    /** Músicas que falharam e quantas tinham carregado até ali. */
-    private val failed = HashMap<String, Int>()
+    /** Músicas que falharam: quantas vezes e quantas outras tinham carregado até ali. */
+    private val failed = HashMap<String, Pair<Int, Int>>()
     private var loaded = 0
     private var refused = 0
 
@@ -367,18 +459,25 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private fun patience() = if (refused >= 2) 10_000L else 0L
 
     /**
-     * Quem falha vai para o fim da fila e só sai dela se falhar de novo depois de outra ter carregado.
-     * Assim uma recusa geral do YouTube não esvazia a fila.
+     * Quem falha volta 3 posições à frente; depois de [FAILURES] falhas sai da fila e vai para a lista das que não tocaram.
+     * Só conta de novo se outra carregou no meio: uma recusa geral do YouTube não esvazia a fila.
      */
     private fun onFailed(deck: Deck, t: Track, reason: String) {
         refused++
         val before = failed[t.id]
-        val drop = before != null && loaded > before
-        failed[t.id] = loaded
-        val why = reason.take(90).ifEmpty { "erro no áudio" }
-        message = "\"${t.title}\" não tocou: $why. " + if (drop) "Tirei da fila." else "Foi para o fim da fila."
+        val count = if (before == null) 1 else if (loaded > before.second || party().all { it.id == t.id }) before.first + 1 else before.first
+        log.add("\"${t.title}\" não tocou ($count): $reason")
         deck.clear()
-        if (!drop) queue += t
+        if (count >= FAILURES) {
+            failed.remove(t.id)
+            unplayed.removeAll { it.id == t.id }
+            unplayed += t.copy(auto = false)
+            store.saveUnplayed(unplayed)
+            message = "\"${t.title}\" não tocou depois de $FAILURES tentativas. Está em Minhas músicas, em Não tocaram."
+        } else {
+            failed[t.id] = count to loaded
+            queue.add(minOf(3, queue.size), t)
+        }
         if (deck === current && next.track != null) commit() else { mixing = false; gliding = true; changed() }
     }
 
@@ -386,6 +485,12 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         decks.forEach { d -> val was = d.preparing; d.tick(); if (was && d.canPlay) { loaded++; refused = 0 } }
         rescue()
         refill()
+        offline.step()
+        val used = inDecks()
+        offline.sweep(used)
+        cache.sweep(used)
+        library.unwanted.retainAll(used)
+        if (offline.working != told) { told = !told; platform.downloading(told) }
         val home = active.toFloat()
         if (gliding) {
             val step = dt / 600f
@@ -429,13 +534,16 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private companion object {
         /** Com esta quantidade ou menos na fila, o Sem fim busca mais. */
         const val LOW = 2
+        const val FAILURES = 3
         const val BATCH = 10
         const val MAX_SECONDS = 600L
     }
 }
 
 /** Tudo o que já está no aparelho, baixado ou do cache, e o que se sabe sobre o resto. */
-class Library(private val offline: Offline, val cache: Cache, val memory: Memory, val gate: Gate) {
+class Library(private val offline: Offline, val cache: Cache, val memory: Memory, val gate: Gate, val log: Log) {
+    /** Apagadas pela pessoa enquanto tocavam: não voltam para o cache. */
+    val unwanted = HashSet<String>()
     val empty get() = offline.saved.isEmpty() && cache.saved.isEmpty()
     fun has(id: String) = offline.has(id) || cache.has(id)
     fun open(id: String) = offline.open(id) ?: cache.open(id)

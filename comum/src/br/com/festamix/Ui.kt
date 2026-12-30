@@ -50,10 +50,12 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -90,7 +92,7 @@ private val Colors = darkColorScheme(
     onBackground = Color(0xFFF1EDF7), onSurface = Color(0xFFF1EDF7), onSurfaceVariant = Color(0xFFB8B0C6),
 )
 
-private fun clock(ms: Long): String {
+internal fun clock(ms: Long): String {
     val s = ms.coerceAtLeast(0) / 1000
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
@@ -196,19 +198,31 @@ private fun FestaScreen(engine: MixEngine, keyboardOpen: Boolean, firstTab: Int,
     var query by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableIntStateOf(SONGS) }
     val search = remember { SearchState() }
+    val mine = remember { MineState() }
+    if (engine.offline.asking) AlertDialog(
+        engine.offline::waitWifi, title = { Text("Baixar ${songs(engine.offline.left)} usando dados móveis?") },
+        text = { Text("Vai demorar mais do que no Wi-Fi e gastar cerca de ${mb(engine.offline.estimate)}.") },
+        confirmButton = { TextButton(engine.offline::useMobile) { Text("Baixar") } },
+        dismissButton = { TextButton(engine.offline::waitWifi) { Text("Esperar o Wi-Fi") } },
+    )
 
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
         BoxWithConstraints((if (keys != null) Modifier.arrows(focus) else Modifier).padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
             val wide = maxWidth >= 840.dp
-            val names = listOfNotNull("Buscar", if (wide) null else "Fila (${engine.queue.size})", "Equalizador", "Ajustes")
+            val names = listOfNotNull("Buscar", if (wide) null else "Fila (${engine.queue.size})", "Minhas músicas", "Equalizador", "Ajustes")
             val shown = tab.coerceAtMost(names.lastIndex)
             val panel: @Composable () -> Unit = {
                 PrimaryTabRow(shown, containerColor = MaterialTheme.colorScheme.background) {
-                    names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }) { Fit(s, Modifier.padding(horizontal = 3.dp, vertical = 14.dp), if (wide) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge) } }
+                    names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }) {
+                        Box(Modifier.height(48.dp).padding(horizontal = 2.dp), Alignment.Center) {
+                            Fit(s, Modifier, (if (wide) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge).copy(textAlign = TextAlign.Center, lineHeight = 1.15.em), lines = if (' ' in s && !wide) 2 else 1)
+                        }
+                    } }
                 }
                 when {
                     shown == 0 -> SearchTab(engine, search, keys, wide, query, { query = it }, kind, { kind = it })
                     !wide && shown == 1 -> QueueTab(engine, false, keys != null)
+                    names[shown] == "Minhas músicas" -> MineTab(engine, mine, wide)
                     names[shown] == "Equalizador" -> SoundTab(engine.store)
                     else -> SettingsTab(engine)
                 }
@@ -261,7 +275,6 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
     ) {
         val label = when {
             deck.track == null -> "Vazio"
-            deck.limited -> "Aguardando"
             deck.preparing -> "Carregando…"
             live -> if (engine.playing) "Tocando" else "Pausado"
             deck.started -> "Entrando"
@@ -344,13 +357,18 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
             s.adding = "Abrindo playlist…"
             var total = 0
             var repeated = 0
+            var refused = 0
+            var declared = -1L
             try {
                 // Página por página: as primeiras músicas já entram enquanto o resto é lido.
                 val pages = Channel<List<Track>>(Channel.UNLIMITED)
-                launch(Dispatchers.IO) { try { YouTube.playlist(link) { pages.trySend(it); ensureActive() }; pages.close() } catch (e: Exception) { pages.close(e) } }
-                for (page in pages) { val n = engine.addAll(page, uids); total += n; repeated += page.size - n; s.undo = uids.toSet(); s.adding = "${songs(total)} na fila…" }
+                launch(Dispatchers.IO) { try { declared = YouTube.playlist(link) { ensureActive(); pages.trySend(it) }; pages.close() } catch (e: Exception) { pages.close(e) } }
+                for (page in pages) { val no = engine.refused(page); val n = engine.addAll(page, uids); total += n; refused += no; repeated += page.size - n - no; s.undo = uids.toSet(); s.adding = "${songs(total)} na fila…" }
                 val skipped = if (repeated > 0) " $repeated já estavam lá e ficaram de fora." else ""
-                s.adding = if (total + repeated == 0) "A playlist está vazia." else "${songs(total)} da playlist na fila.$skipped"
+                // Privadas, apagadas ou só de assinantes: contam na playlist, mas não vêm.
+                val gone = (declared - total - repeated - refused).coerceAtLeast(0) + refused
+                val missing = if (gone > 0) " $gone o YouTube não liberou." else ""
+                s.adding = if (total + repeated == 0) "A playlist está vazia." else "${songs(total)} da playlist na fila.$skipped$missing"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -469,7 +487,7 @@ private fun TrackRow(engine: MixEngine, t: Track, wide: Boolean, modifier: Modif
     MediaRow(engine.cover(t), t.title, "${clock(t.seconds * 1000)}${if (engine.offline.has(t.id)) " · offline" else ""} · ${t.artist}", wide, modifier, number, actions)
 
 @Composable
-private fun MediaRow(cover: Any?, title: String, about: String, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun MediaRow(cover: Any?, title: String, about: String, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
     if (number != null) Text("$number", Modifier.width(34.dp).padding(end = 8.dp), textAlign = TextAlign.End, maxLines = 1, softWrap = false, color = DeckA, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
     AsyncImage(cover, null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
     val detail = @Composable { m: Modifier ->
@@ -529,6 +547,8 @@ private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
     val keep = remember { KeepState() }
     val drag = remember { DragState(engine, list) }
     LaunchedEffect(drag.uid) { drag.edges() }
+    var clearing by remember { mutableStateOf(false) }
+    if (clearing) Confirm(Ask("Limpar ${songs(engine.queue.size)} da fila?", "Limpar", engine::clearQueue)) { clearing = false }
     LazyColumn(state = list, contentPadding = PaddingValues(12.dp)) {
         item(key = "topo") {
             Column {
@@ -543,10 +563,14 @@ private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
                     FilterChip(engine.store.shuffle, { engine.shuffle(!engine.store.shuffle) }, { Icon(ShuffleIcon, "Ordem aleatória", Modifier.size(20.dp)) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = DeckA, selectedLabelColor = Color(0xFF2A0F04)))
                     FilterChip(engine.store.endless, { engine.store.endless(!engine.store.endless) }, { Text("Sem fim") }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = DeckA, selectedLabelColor = Color(0xFF2A0F04)))
                     TextButton({ keep.open = !keep.open }) { Text(if (keep.open) "Fechar" else "Playlists") }
-                    if (engine.queue.isNotEmpty()) TextButton(engine::clearQueue) { Text("Limpar") }
+                    if (engine.queue.isNotEmpty()) TextButton({ clearing = true }) { Text("Limpar") }
                 }
                 if (wide) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { info(Modifier.weight(1f)); buttons() }
                 else { info(Modifier); FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center) { buttons() } }
+                if (engine.cleared.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Fila limpa: ${songs(engine.cleared.size)}.", Modifier.weight(1f), color = DeckB, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(engine::unclear) { Text("Desfazer") }
+                }
                 if (keep.open) KeepBox(engine, keep)
                 else if (engine.offline.busy) Text(engine.offline.status, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = DeckB)
             }
@@ -578,11 +602,9 @@ private class KeepState {
     var offline by mutableStateOf(false)
     var name by mutableStateOf("")
     var note by mutableStateOf("")
-    /** O que pediu para apagar e espera o segundo clique. */
-    var erase by mutableStateOf<String?>(null)
 }
 
-private fun songs(n: Int) = if (n == 1) "1 música" else "$n músicas"
+internal fun songs(n: Int) = if (n == 1) "1 música" else "$n músicas"
 
 /** Salvar a festa como playlist, baixar para tocar sem internet e abrir o que já foi salvo. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -609,27 +631,17 @@ private fun KeepBox(engine: MixEngine, s: KeepState) = Column(
         enabled = party.isNotEmpty() && (s.list || s.offline) && (!s.list || name.isNotEmpty()),
     ) { Text(if (s.list && name in engine.playlists.all) "Substituir a salva" else "Confirmar") }
     if (s.note.isNotEmpty()) Text(s.note, style = small, color = DeckB)
-    if (off.status.isNotEmpty()) Text(off.status, style = small, color = DeckB)
-    if (off.busy) {
-        TextButton(off::cancel) { Text("Parar download") }
-    }
-
-    @Composable
-    fun saved(title: String, detail: String, key: String, tracks: List<Track>, download: Boolean, erase: () -> Unit) {
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Text(title, fontWeight = FontWeight.SemiBold)
-        Text(detail, style = small, color = soft)
-        FlowRow {
-            TextButton({ engine.load(tracks) }) { Text("Pôr na fila") }
-            if (download) TextButton({ off.download(tracks) }) { Text("Baixar") }
-            TextButton({ if (s.erase == key) { s.erase = null; erase() } else s.erase = key }) { Text(if (s.erase == key) "Apagar mesmo?" else "Apagar") }
-        }
-    }
+    if (off.status.isNotEmpty()) DownloadLine(off)
     engine.playlists.all.toSortedMap(String.CASE_INSENSITIVE_ORDER.thenBy { it }).forEach { (n, tracks) ->
         val ready = tracks.count { off.has(it.id) }
-        saved(n, songs(tracks.size) + if (ready > 0) " · $ready offline" else "", "p:$n", tracks, ready < tracks.size) { engine.playlists.delete(n) }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Text(n, fontWeight = FontWeight.SemiBold)
+        Text(songs(tracks.size) + if (ready > 0) " · $ready offline" else "", style = small, color = soft)
+        FlowRow {
+            TextButton({ engine.load(tracks) }) { Text("Pôr na fila") }
+            if (ready < tracks.size) TextButton({ off.download(tracks) }) { Text("Baixar") }
+        }
     }
-    if (off.saved.isNotEmpty()) saved("Músicas offline", "${songs(off.saved.size)} · ${off.bytes / 1_000_000} MB", "offline", off.saved.values.sortedBy { it.title }, false, engine::clearOffline)
 }
 
 @Composable
@@ -639,7 +651,7 @@ private fun Check(label: String, on: Boolean, set: (Boolean) -> Unit) = Row(
 ) { Checkbox(on, null); Text(label, Modifier.padding(start = 10.dp)) }
 
 @Composable
-private fun Small(symbol: String, description: String, enabled: Boolean = true, onClick: () -> Unit) =
+internal fun Small(symbol: String, description: String, enabled: Boolean = true, onClick: () -> Unit) =
     IconButton(onClick, Modifier.size(40.dp).semantics { contentDescription = description }, enabled) { Text(symbol) }
 
 @Composable
@@ -709,8 +721,12 @@ private fun SettingsTab(engine: MixEngine) = Column(Modifier.verticalScroll(reme
     HorizontalDivider()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Cache: ${songs(engine.cache.saved.size)} · ${engine.cache.bytes / 1_000_000} MB", Modifier.weight(1f))
-        OutlinedButton(engine::clearCache, enabled = engine.cache.saved.isNotEmpty()) { Text("Limpar cache") }
+        var asking by remember { mutableStateOf(false) }
+        OutlinedButton({ asking = true }, enabled = engine.cache.saved.isNotEmpty()) { Text("Limpar cache") }
+        if (asking) Confirm(Ask("Limpar o cache (${mb(engine.cache.bytes)})?", "Limpar", engine::clearCache)) { asking = false }
     }
+    HorizontalDivider()
+    LogBox(engine)
     HorizontalDivider()
     UpdateBox(engine)
 }
@@ -735,4 +751,18 @@ private fun UpdateBox(engine: MixEngine) = Column(verticalArrangement = Arrangem
 private fun Option(title: String, on: Boolean, set: (Boolean) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
     Text(title, Modifier.weight(1f).padding(end = 12.dp))
     Switch(on, set)
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun LogBox(engine: MixEngine) = Column {
+    val clip = LocalClipboardManager.current
+    var open by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Log", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        TextButton({ open = !open }) { Text(if (open) "Fechar" else "Ver") }
+        OutlinedButton({ clip.setText(AnnotatedString("Festa Mix ${engine.version ?: "desenvolvimento"} ${engine.system}\n" + engine.log.lines.joinToString("\n"))); copied = true }) { Text(if (copied) "Copiado" else "Copiar") }
+    }
+    if (open) Text(engine.log.lines.takeLast(40).asReversed().joinToString("\n").ifEmpty { "Nenhum erro." }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

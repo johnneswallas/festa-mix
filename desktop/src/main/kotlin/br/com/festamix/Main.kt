@@ -22,12 +22,11 @@ import kotlinx.coroutines.flow.collectLatest
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.io.File
-import java.net.NetworkInterface
 import java.util.Base64
 import java.util.Properties
 import kotlin.system.exitProcess
 
-class PcPlatform(private val dir: File, val mixer: PcMixer = PcMixer()) : Platform {
+class PcPlatform(private val dir: File, val mixer: PcMixer = PcMixer(), private val net: () -> Net = PcNetwork()::now) : Platform {
     override val version: String? = System.getProperty("jpackage.app-version")
     override val installer = ".msi"
     private val file = File(dir, "festa.properties")
@@ -42,20 +41,22 @@ class PcPlatform(private val dir: File, val mixer: PcMixer = PcMixer()) : Platfo
         runCatching { dir.mkdirs(); file.writer().use { values.store(it, null) } }
     }
 
-    override fun online() = runCatching {
-        NetworkInterface.getNetworkInterfaces().asSequence().any { it.isUp && !it.isLoopback && it.inetAddresses.hasMoreElements() }
-    }.getOrDefault(true)
+    override fun network() = net()
+    override fun downloading(on: Boolean) = Unit
 
     override fun beforePlay() = true
     override fun afterPause() = Unit
     override fun downloads() = File(dir, "atualizacao")
     override fun data() = dir
     override val othersPause = false
+    /** Grava a fila antes de fechar para atualizar. */
+    var beforeExit = {}
 
     /** Um processo à parte espera o app fechar, instala por cima e abre de novo. */
     override fun install(file: File) {
         val exe = System.getProperty("jpackage.app-path") ?: throw IllegalStateException("sem instalação")
         ProcessBuilder(updateCommand(ProcessHandle.current().pid(), file.absolutePath, exe)).start()
+        beforeExit()
         exitProcess(0)
     }
 }
@@ -73,7 +74,7 @@ fun main() {
     val base = System.getenv("FESTA_DADOS") ?: ((System.getenv("APPDATA") ?: System.getProperty("user.home")) + "/FestaMix")
     application {
         val platform = remember { PcPlatform(File(base)) }
-        val engine = remember { MixEngine(platform).also { it.updater.check(true) } }
+        val engine = remember { MixEngine(platform).also { platform.beforeExit = it::flush; it.updater.check(true) } }
         val icon = remember { BitmapPainter(PcPlatform::class.java.getResourceAsStream("/icone.png")!!.use { it.readAllBytes().decodeToImageBitmap() }) }
         val keys = remember { KeyNav() }
         var closing by remember { mutableStateOf(false) }
@@ -93,14 +94,15 @@ fun main() {
                 if (now != null && now != last) { last = now; platform.write("window", now.text()) }
             }
         }
+        fun leave() { engine.flush(); exitApplication() }
         // Fechar sem querer no meio da festa pararia a música.
-        Window({ if (engine.playing) closing = true else exitApplication() }, state, title = "Festa Mix", icon = icon, onKeyEvent = keys::recover) {
+        Window({ if (engine.playing) closing = true else leave() }, state, title = "Festa Mix", icon = icon, onKeyEvent = keys::recover) {
             window.minimumSize = Dimension(WindowMemory.MIN_WIDTH, WindowMemory.MIN_HEIGHT)
             FestaApp(engine, keys = keys)
             if (closing) AlertDialog(
                 { closing = false },
                 title = { Text("Parar a música e fechar?") },
-                confirmButton = { TextButton(::exitApplication) { Text("Parar e fechar") } },
+                confirmButton = { TextButton(::leave) { Text("Parar e fechar") } },
                 dismissButton = { TextButton({ closing = false }) { Text("Continuar tocando") } },
             )
         }
