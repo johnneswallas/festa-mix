@@ -31,13 +31,13 @@ class PartyTest {
         val t = YouTube.search("piseiro", true).first()
         val parts = YouTube.parts(YouTube.get(YouTube.resolve(t.id).url))
         val reader = AacReader()
-        var frames = 0L; var sum = 0.0; var peak = 0f; var silent = 0; var worst = 0
+        var frames = 0L; var sum = 0.0; var peak = 0f; var silent = 0; var worst = 0; var hot = 0L
         val began = System.nanoTime()
         parts.forEach {
             reader.open(YouTube.bytes(it.url))
             while (reader.next()) {
                 var e = 0.0
-                for (i in 0 until reader.frames * 2) { val v = reader.pcm[i]; e += v * v; peak = maxOf(peak, abs(v)) }
+                for (i in 0 until reader.frames * 2) { val v = reader.pcm[i]; e += v * v; peak = maxOf(peak, abs(v)); if (abs(v) > 1.6f) hot++ }
                 sum += e; frames += reader.frames
                 if (e == 0.0) silent++ else silent = 0
                 worst = maxOf(worst, silent)
@@ -46,7 +46,9 @@ class PartyTest {
         val s = frames.toDouble() / reader.rate
         println("DECODE ${t.title}: ${s}s (esperado ${t.seconds}s) rms=${sqrt(sum / frames / 2)} pico=$peak silencioMax=${worst} quadros em ${(System.nanoTime() - began) / 1_000_000}ms")
         assertEquals(t.seconds.toDouble(), s, 2.0)
-        assertTrue(sqrt(sum / frames / 2) in 0.02..0.6 && peak < 1.6f)
+        assertTrue(sqrt(sum / frames / 2) in 0.02..0.6)
+        // Gravação muito alta passa de 1,6 em amostras isoladas; decodificação com defeito, em muitas.
+        assertTrue("pico=$peak amostras altas=$hot", hot < frames * 2 / 10_000)
     }
 
     @Test fun passaDeUmaMusicaParaOutraSemParar() {

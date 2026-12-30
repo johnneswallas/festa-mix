@@ -20,17 +20,21 @@ import kotlin.math.abs
  * Tudo passa pelo [fader]: a mixagem automática apenas o move sozinha.
  * Use só na thread principal.
  */
-class MixEngine(private val platform: Platform) {
+class MixEngine(private val platform: Platform, waits: List<Long>? = null, cacheLimit: Long? = null) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val version get() = platform.version
     val store = Store(platform)
     val updater = Updater(platform, scope)
     val playlists = Playlists(platform.data())
-    val offline = Offline(platform.data(), scope)
+    val memory = Memory(platform.data(), scope)
+    val gate = (::limited).let { if (waits == null) Gate(onLimit = it) else Gate(waits, it) }
+    val cache = (::inDecks).let { if (cacheLimit == null) Cache(platform.data(), scope, inUse = it) else Cache(platform.data(), scope, cacheLimit, it) }
+    val offline = Offline(platform.data(), scope, cache, memory, gate)
+    private val library = Library(offline, cache, memory, gate)
     val othersPause get() = platform.othersPause
     val queue = mutableStateListOf<Track>()
-    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, offline, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed) }
+    val decks = List(2) { Deck(platform, scope, store::categories, platform::online, library, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed, ::onRefused) }
 
     var active by mutableIntStateOf(0)
         private set
@@ -129,6 +133,35 @@ class MixEngine(private val platform: Platform) {
         else -> queue.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { "já está na fila, na posição ${it + 1}" }
     }
 
+    private fun inDecks(): Set<String> = decks.mapNotNull { it.track?.id }.toSet()
+
+    private fun limited(wait: Long) { message = "O YouTube limitou esta rede. Nova tentativa em ${(wait / 60_000).coerceAtLeast(1)} min." }
+
+    private fun explain(t: Track, why: Refusal) {
+        message = if (why == Refusal.AGE) "\"${t.title}\" tem bloqueio de idade e não pode ser tocada. Escolha outra."
+        else "\"${t.title}\" está bloqueada pelo YouTube e não pode ser tocada. Escolha outra."
+    }
+
+    /** Já se sabe que não toca: avisa na hora, sem consultar de novo. */
+    private fun known(t: Track): Boolean {
+        val why = memory.refused(t.id)?.takeIf { !library.has(t.id) } ?: return false
+        explain(t, why)
+        return true
+    }
+
+    /** O YouTube não libera esta música: avisa, tira da fila e segue. */
+    private fun onRefused(deck: Deck, t: Track, why: Refusal) {
+        memory.refuse(t.id, why)
+        queue.removeAll { it.id == t.id }
+        explain(t, why)
+        deck.clear()
+        if (deck === current && next.track != null) commit() else { mixing = false; gliding = true; changed() }
+    }
+
+    fun cover(t: Track): Any? = library.cover(t.id) ?: t.thumb
+
+    fun clearCache() = cache.clear(inDecks())
+
     private fun repeated(t: Track): Boolean {
         val place = where(t.id)
         if (place == null || again == t.id) { again = null; return false }
@@ -137,7 +170,7 @@ class MixEngine(private val platform: Platform) {
         return true
     }
 
-    fun add(t: Track) { if (!repeated(t)) { insert(t.copy(auto = false)); changed() } }
+    fun add(t: Track) { if (!known(t) && !repeated(t)) { insert(t.copy(auto = false)); changed() } }
 
     /** As da pessoa ficam antes das que o Sem fim pôs; com a ordem aleatória, em posição sorteada. */
     private fun insert(t: Track) {
@@ -157,7 +190,7 @@ class MixEngine(private val platform: Platform) {
 
     /** Acrescenta só as que ainda não estão na fila nem nos decks; devolve quantas entraram, com os uids em [uids]. */
     fun addAll(tracks: List<Track>, uids: MutableSet<Long>? = null): Int {
-        val fresh = tracks.filter { where(it.id) == null }.distinctBy { it.id }
+        val fresh = tracks.filter { where(it.id) == null && (memory.refused(it.id) == null || library.has(it.id)) }.distinctBy { it.id }
         fresh.forEach { insert(it); uids?.add(it.uid) }
         changed()
         return fresh.size
@@ -199,7 +232,7 @@ class MixEngine(private val platform: Platform) {
             } catch (e: Exception) {
                 // Sem YouTube: espera voltar e, se a fila zerar, usa as baixadas.
                 if (queue.isEmpty()) {
-                    val saved = offline.saved.values.filter { where(it.id) == null }.shuffled()
+                    val saved = library.all().filter { where(it.id) == null }.shuffled()
                     enqueue(saved.filter { it.id !in played }.ifEmpty { saved })
                 }
             } finally {
@@ -211,7 +244,7 @@ class MixEngine(private val platform: Platform) {
 
     private fun unheard(found: List<Track>): List<Track> {
         val names = (played.values + party()).mapTo(HashSet(), ::nameOf)
-        return found.filter { it.seconds in 1..MAX_SECONDS && it.id !in played && where(it.id) == null && names.add(nameOf(it)) }
+        return found.filter { it.seconds in 1..MAX_SECONDS && it.id !in played && where(it.id) == null && memory.refused(it.id) == null && names.add(nameOf(it)) }
     }
 
     private fun enqueue(tracks: List<Track>) {
@@ -233,13 +266,14 @@ class MixEngine(private val platform: Platform) {
         message = if (n == 0) "Essas músicas já estão na fila ou nos decks." else "$n ${if (n == 1) "música entrou" else "músicas entraram"} na fila."
     }
 
-    fun clearOffline() = offline.clear(decks.mapNotNull { it.track?.id }.toSet())
+    fun clearOffline() = offline.clear(inDecks())
 
     /** Aplica na hora os cortes de início e fim escolhidos nos ajustes. */
     fun recut() = decks.forEach { it.recut() }
 
     /** Toca logo depois da atual; a que estava preparada volta para o começo da fila. */
     fun addNext(t: Track) {
+        if (known(t)) return
         val i = queue.indexOfFirst { it.id == t.id }
         if (i >= 0 && t.id != next.track?.id && t.id != current.track?.id) promote(i) else if (!repeated(t)) cue(t.copy())
     }
@@ -276,14 +310,14 @@ class MixEngine(private val platform: Platform) {
 
     private var noNetUntil = 0L
 
-    /** A próxima da fila; sem internet, a primeira que já estiver baixada. */
+    /** A próxima da fila; sem internet ou com a rede bloqueada, a primeira que já estiver no aparelho. */
     private fun take(): Track? {
         if (queue.isEmpty()) return null
-        val i = if (offline.saved.isNotEmpty() && (System.nanoTime() / 1_000_000 < noNetUntil || !platform.online())) queue.indexOfFirst { offline.has(it.id) } else 0
+        val i = if (!library.empty && (gate.closed || System.nanoTime() / 1_000_000 < noNetUntil || !platform.online())) queue.indexOfFirst { library.has(it.id) } else 0
         return queue.removeAt(i.coerceAtLeast(0))
     }
 
-    /** Sem internet, uma música que não carrega volta para a fila e dá lugar a uma baixada, para a festa não parar. */
+    /** Sem internet, uma música que não carrega volta para a fila e dá lugar a uma do aparelho, para a festa não parar. */
     private fun rescue() {
         val d = decks.firstOrNull { it.stuck } ?: return
         val t = d.track ?: return
@@ -294,10 +328,14 @@ class MixEngine(private val platform: Platform) {
             if (!began) { queue.add(0, t); store() }
             return
         }
-        if (d.started || offline.has(t.id)) return
-        val i = queue.indexOfFirst { offline.has(it.id) }
-        if (i < 0) return
-        val s = queue.removeAt(i)
+        if (d.started || library.has(t.id)) return
+        val i = queue.indexOfFirst { library.has(it.id) }
+        val s = when {
+            i >= 0 -> queue.removeAt(i)
+            // Com o Sem fim ligado a festa não para: usa qualquer uma do aparelho, de preferência que ainda não tocou.
+            store.endless -> library.all().filter { where(it.id) == null }.shuffled().let { a -> a.firstOrNull { it.id !in played } ?: a.firstOrNull() }?.copy(auto = true) ?: return
+            else -> return
+        }
         queue.add(0, t)
         d.load(s)
         store()
@@ -337,12 +375,7 @@ class MixEngine(private val platform: Platform) {
         val before = failed[t.id]
         val drop = before != null && loaded > before
         failed[t.id] = loaded
-        val why = when {
-            "your age" in reason -> "o YouTube exige confirmar a idade"
-            Regex("\\bbot\\b|429|captcha|limitou", RegexOption.IGNORE_CASE).containsMatchIn(reason) -> "o YouTube limitou esta rede por um tempo"
-            "not available" in reason || "unavailable" in reason -> "o YouTube diz que o vídeo não está disponível"
-            else -> reason.take(90).ifEmpty { "erro no áudio" }
-        }
+        val why = reason.take(90).ifEmpty { "erro no áudio" }
         message = "\"${t.title}\" não tocou: $why. " + if (drop) "Tirei da fila." else "Foi para o fim da fila."
         deck.clear()
         if (!drop) queue += t
@@ -399,4 +432,13 @@ class MixEngine(private val platform: Platform) {
         const val BATCH = 10
         const val MAX_SECONDS = 600L
     }
+}
+
+/** Tudo o que já está no aparelho, baixado ou do cache, e o que se sabe sobre o resto. */
+class Library(private val offline: Offline, val cache: Cache, val memory: Memory, val gate: Gate) {
+    val empty get() = offline.saved.isEmpty() && cache.saved.isEmpty()
+    fun has(id: String) = offline.has(id) || cache.has(id)
+    fun open(id: String) = offline.open(id) ?: cache.open(id)
+    fun cover(id: String) = offline.cover(id) ?: cache.cover(id)
+    fun all(): List<Track> = (offline.saved.values + cache.saved.values).distinctBy { it.id }
 }

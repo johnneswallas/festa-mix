@@ -14,7 +14,9 @@ Mixer de festa para **PC (Windows)** e Android. Você busca músicas no YouTube,
 - A fila fica salva se o app fechar. Dá para salvar playlists com nome (fila e decks) e baixar as músicas para tocar sem internet.
 - Pesquise playlists e ponha todas as músicas na fila com um clique, com ordem aleatória se quiser.
 - **Sem fim**: quando a fila está acabando, entram as recomendadas do YouTube.
-- Sem internet, as músicas baixadas passam na frente para a festa não parar.
+- Cada música tocada até o fim fica no cache do aparelho (até 2 GB, sem contar as baixadas) e toca de novo sem consultar o YouTube.
+- Sem internet, ou quando o YouTube limita a rede, as músicas que já estão no aparelho passam na frente para a festa não parar.
+- Música com bloqueio de idade ou bloqueada pelo YouTube não toca: o app avisa para escolher outra.
 - No Android, a música pode continuar tocando com a câmera aberta (Ajustes).
 
 ## Baixar

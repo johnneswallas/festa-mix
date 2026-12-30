@@ -293,7 +293,9 @@ class PcMixer(private val mute: Boolean = false) {
         private fun download() {
             check(source.hls) { "Formato sem suporte no PC" }
             val local = source.url.startsWith("file:")
-            val list = YouTube.parts(YouTube.get(source.url), if (local) source.url.substringBeforeLast('/') + "/" else "")
+            val text = YouTube.bytes(source.url)
+            source.sink?.put(source.url, text)
+            val list = YouTube.parts(text.decodeToString(), if (local) source.url.substringBeforeLast('/') + "/" else "")
             check(list.isNotEmpty()) { "Lista de áudio vazia" }
             starts = LongArray(list.size)
             for (i in 1 until list.size) starts[i] = starts[i - 1] + list[i - 1].ms
@@ -308,7 +310,9 @@ class PcMixer(private val mute: Boolean = false) {
                 val from = partAt(position)
                 val i = (from until list.size).firstOrNull { data[it] == null } ?: list.indices.firstOrNull { data[it] == null } ?: break
                 try {
-                    data[i] = YouTube.bytes(list[i].url)
+                    val b = YouTube.bytes(list[i].url)
+                    data[i] = b
+                    source.sink?.put(list[i].url, b)
                 } catch (e: IOException) {
                     Thread.sleep(1_500)
                 }

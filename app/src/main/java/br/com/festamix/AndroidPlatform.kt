@@ -22,6 +22,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -30,6 +32,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.log10
 
@@ -143,6 +146,7 @@ class AndroidPlatform(private val app: Context, private val engine: () -> MixEng
 @OptIn(UnstableApi::class)
 private class ExoOutput(context: Context, session: Int, sound: () -> Sound, listener: Output.Listener) : Output {
     private val processor = SoundProcessor(sound)
+    @Volatile private var sink: Sink? = null
     private val renderers = object : DefaultRenderersFactory(context) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
             DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(processor)).build()
@@ -150,7 +154,11 @@ private class ExoOutput(context: Context, session: Int, sound: () -> Sound, list
     private val player = ExoPlayer.Builder(context, renderers)
         .setMediaSourceFactory(
             // O DefaultDataSource também abre os arquivos das músicas offline.
-            DefaultMediaSourceFactory(DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent(YouTube.USER_AGENT).setAllowCrossProtocolRedirects(true))),
+            DefaultMediaSourceFactory(
+                DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent(YouTube.USER_AGENT).setAllowCrossProtocolRedirects(true)).let { net ->
+                    DataSource.Factory { CopyingSource(net.createDataSource()) { sink } }
+                },
+            ),
         )
         .setLoadControl(
             // Guarda até 15 min de áudio: a música já carregada segue tocando se a internet oscilar.
@@ -180,6 +188,7 @@ private class ExoOutput(context: Context, session: Int, sound: () -> Sound, list
     override fun load(source: Source, from: Long) {
         val item = MediaItem.Builder().setUri(source.url).apply { if (source.hls) setMimeType(MimeTypes.APPLICATION_M3U8) }.build()
         processor.gain = source.gain
+        sink = source.sink
         player.setMediaItem(item, from)
         player.prepare()
     }
@@ -188,4 +197,37 @@ private class ExoOutput(context: Context, session: Int, sound: () -> Sound, list
     override fun setVolume(v: Float) { player.volume = v }
     override fun seek(ms: Long) = player.seekTo(ms)
     override fun stop() { player.stop(); player.clearMediaItems() }
+}
+
+/** Entrega ao cache uma cópia de cada arquivo que o ExoPlayer baixar inteiro. */
+@OptIn(UnstableApi::class)
+private class CopyingSource(private val from: DataSource, private val sink: () -> Sink?) : DataSource by from {
+    private var url = ""
+    private var to: Sink? = null
+    private var copy: ByteArrayOutputStream? = null
+    private var size = C.LENGTH_UNSET.toLong()
+
+    override fun open(dataSpec: DataSpec): Long {
+        to = sink()
+        url = dataSpec.uri.toString()
+        copy = if (to != null && dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) ByteArrayOutputStream() else null
+        return from.open(dataSpec).also { size = it }
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val n = from.read(buffer, offset, length)
+        if (n > 0) copy?.write(buffer, offset, n) else if (n == C.RESULT_END_OF_INPUT) deliver()
+        return n
+    }
+
+    override fun close() {
+        // Sem ter lido o fim, só vale se o tamanho informado chegou inteiro.
+        if (size > 0 && copy?.size()?.toLong() == size) deliver()
+        copy = null
+        from.close()
+    }
+
+    override fun getResponseHeaders(): Map<String, List<String>> = from.responseHeaders
+
+    private fun deliver() { copy?.let { to?.put(url, it.toByteArray()) }; copy = null }
 }

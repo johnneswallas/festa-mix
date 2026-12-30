@@ -23,9 +23,10 @@ class Deck(
     private val scope: CoroutineScope,
     private val categories: () -> List<String>,
     private val online: () -> Boolean,
-    private val offline: Offline,
+    private val library: Library,
     private val cuts: () -> Pair<Long, Long>,
     private val onFailed: (Deck, Track, String) -> Unit,
+    private val onRefused: (Deck, Track, Refusal) -> Unit,
 ) {
     var track by mutableStateOf<Track?>(null)
         private set
@@ -58,7 +59,15 @@ class Deck(
     private var since = 0L
 
     /** Há tempo demais sem conseguir áudio, quase sempre por falta de internet. */
-    val stuck get() = preparing && since > 0 && now() - since > if (noNet) 10_000 else 45_000
+    val stuck get() = preparing && since > 0 && now() - since > if (limited) 2_000 else if (noNet) 10_000 else 45_000
+
+    /** Esperando o YouTube voltar a aceitar pedidos desta rede. */
+    val limited get() = asking && library.gate.closed
+    private var asking by mutableStateOf(false)
+
+    // Guarda no cache o que for baixado para tocar.
+    private var recording: Recording? = null
+    private var found: List<Segment>? = null
 
     private fun now() = System.nanoTime() / 1_000_000
 
@@ -89,25 +98,43 @@ class Deck(
         fetch(t, wait)
     }
 
+    /** Fim da música neste deck: guarda se tocou até o fim. */
+    private fun drop() {
+        val r = recording ?: return
+        recording = null
+        val t = track
+        if (t != null && status == DeckStatus.READY && end > start && position >= start + (end - start) * 9 / 10) library.cache.keep(r, t, found)
+        else scope.launch(Dispatchers.IO) { r.discard() }
+    }
+
     private fun fetch(t: Track, wait: Long) {
         job?.cancel()
+        asking = false
+        drop()
         status = DeckStatus.LOADING
         job = scope.launch {
             delay(wait)
             val cats = categories()
-            // Baixada no aparelho: nem usa a internet. Se o arquivo falhou antes, vai pelo YouTube.
-            val local = if (failures == 0) withContext(Dispatchers.IO) { offline.open(t.id) } else null
-            val known = local?.segments?.filter { it.category in cats }
+            // Guardada no aparelho: nem usa a internet. Se o arquivo falhou antes, vai pelo YouTube.
+            val copy = if (failures == 0) withContext(Dispatchers.IO) { library.open(t.id) } else null
+            if (failures > 0) { library.cache.remove(t.id); library.memory.forget(t.id) }
             // Sem a marcação do SponsorBlock a música toca normalmente, só não pula nada.
-            val segs = async { known ?: withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, cats) }.getOrNull() } } }
-            var source: Source? = local?.source
-            var real = t
+            val segs = async { copy?.segments ?: withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, Store.CATEGORIES) }.getOrNull() } } }
+            var source: Source? = copy?.source ?: library.memory.address(t.id)
             while (source == null) {
                 try {
-                    withContext(Dispatchers.IO) { YouTube.open(t) }.let { real = it.first; source = it.second }
+                    asking = true
+                    source = library.gate.pass { withContext(Dispatchers.IO) { YouTube.resolve(t.id) } }
+                    library.memory.remember(t.id, source)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    when (val why = YouTube.refusal(e)) {
+                        // O gate segura a próxima tentativa; a música continua no deck.
+                        Refusal.LIMIT -> continue
+                        Refusal.AGE, Refusal.BLOCKED -> { onRefused(this@Deck, t, why); return@launch }
+                        null -> Unit
+                    }
                     // Sem internet, espera voltar em vez de descartar a fila inteira.
                     if (e is IOException) noNet = true
                     if (online() && e !is IOException) failures++
@@ -115,14 +142,11 @@ class Deck(
                     delay(2_000)
                 }
             }
-            var marked = segs.await()
-            if (real.id != t.id) {
-                // Tocando outra publicação da mesma música: os cortes são os dela.
-                track = real
-                marked = withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(real.id, cats) }.getOrNull() } }
-            }
-            segments = MixPlan.merge(marked.orEmpty())
-            output.load(source!!, resumeAt ?: 0L)
+            asking = false
+            found = segs.await()
+            segments = MixPlan.merge(found.orEmpty().filter { it.category in cats })
+            if (copy == null && source.hls) recording = library.cache.record(source).also { source.sink = it }
+            output.load(source, resumeAt ?: 0L)
         }
     }
 
@@ -173,6 +197,9 @@ class Deck(
 
     fun clear() {
         job?.cancel()
+        asking = false
+        drop()
+        found = null
         track = null
         status = DeckStatus.EMPTY
         run(false)

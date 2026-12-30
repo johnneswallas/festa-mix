@@ -1,4 +1,3 @@
-- Corrigido: músicas infantis (como as do Clube do Pititico) não tocavam. O app agora tem um segundo caminho no YouTube.
-- Quando o YouTube não libera uma gravação, o app procura e toca outra publicação da mesma música.
-- Corrigido: quando várias músicas eram recusadas, a fila ia sendo esvaziada. Agora elas vão para o fim da fila.
-- O aviso de música que não tocou mostra o motivo.
+- Cache: cada música tocada até o fim fica no aparelho e toca de novo sem consultar o YouTube. Limite de 2 GB, sem contar as baixadas. O botão para limpar fica em Ajustes.
+- Quando o YouTube limita a rede, o app espera antes de tentar de novo, mantém a fila e toca as músicas que já estão no aparelho.
+- Música com bloqueio de idade ou bloqueada pelo YouTube: o app avisa para escolher outra e a tira da fila.

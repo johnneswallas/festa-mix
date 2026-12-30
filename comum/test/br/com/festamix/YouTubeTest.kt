@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 
 class YouTubeTest {
     @Test fun escolheAudioDeMelhorQualidade() {
@@ -31,30 +32,15 @@ class YouTubeTest {
         assertTrue(YouTube.parseSegments(j, "nada").isEmpty())
     }
 
-    @Test fun escolheAMesmaMusica() {
-        val t = Track("a", "Você é Meu Mô (Ao Vivo)", "Grupo Kamisa 10", 150, null)
-        fun c(id: String, title: String, artist: String, s: Long) = Track(id, title, artist, s, null)
-        val r = YouTube.similar(t, listOf(
-            t, c("longe", "Kamisa 10 - VOCE E MEU MO | DVD", "Kamisa 10", 165), c("perto", "Você é meu mô", "Kamisa 10 - Topic", 152),
-            c("karaoke", "Você é Meu Mô Karaokê", "Kamisa 10", 150), c("outroartista", "Você é Meu Mô", "Fulano", 150),
-            c("set", "Você é Meu Mô e outras", "Kamisa 10", 900), c("outra", "Cinco Letras", "Kamisa 10", 150),
-        ))
-        assertEquals(listOf("perto", "longe"), r.map { it.id })
-    }
-
-    /** Publicações que o YouTube não libera em nenhum acesso (dezembro de 2026): toca outra da mesma música. */
-    @Test fun gravacaoBloqueadaUsaOutra() {
-        assumeTrue(System.getenv("FESTA_ONLINE") == "1")
-        YouTube.init()
-        val blocked = listOf(
-            Track("d69CYL7cyyw", "Pagode Russo (Versão BH)", "Dj JM DA IGREJINHA", 119, null),
-            Track("r0PREky3Jyg", "Kamisa 10 - Você é Meu Mô part. Menos é Mais | DVD Ao Vivo Em Brasília", "Kamisa 10", 150, null),
-        )
-        for (t in blocked) {
-            val r = runCatching { YouTube.open(t) }
-            println("OUTRA ${t.title} -> " + r.fold({ "${it.first.id} ${it.first.title} (${it.first.artist}) ${it.first.seconds}s" }, { "nenhuma: ${it.message}" }))
-            r.onSuccess { assertTrue(YouTube.parts(YouTube.get(it.second.url)).isNotEmpty()) }
-        }
+    @Test fun reconheceOMotivoDaRecusa() {
+        fun why(m: String) = YouTube.refusal(ContentNotAvailableException(m))
+        assertEquals(Refusal.LIMIT, why("Got error LOGIN_REQUIRED: \"Sign in to confirm you’re not a bot\""))
+        assertEquals(Refusal.AGE, why("Got error LOGIN_REQUIRED: \"Sign in to confirm your age\""))
+        assertEquals(Refusal.BLOCKED, why("Got error UNPLAYABLE: \"This video is not available\""))
+        assertEquals(Refusal.LIMIT, YouTube.refusal(Refused("Faça login para confirmar que você não é um bot")))
+        assertEquals(Refusal.AGE, YouTube.refusal(Refused("Faça login para confirmar sua idade")))
+        assertEquals(Refusal.LIMIT, YouTube.refusal(HttpError(429)))
+        assertNull(YouTube.refusal(HttpError(404))); assertNull(YouTube.refusal(java.io.IOException("sem rede")))
     }
 
     /** O acesso principal do extrator recusa conteúdo infantil; o de reserva tem de assumir. */

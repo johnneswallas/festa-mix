@@ -261,6 +261,7 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
     ) {
         val label = when {
             deck.track == null -> "Vazio"
+            deck.limited -> "Aguardando"
             deck.preparing -> "Carregando…"
             live -> if (engine.playing) "Tocando" else "Pausado"
             deck.started -> "Entrando"
@@ -273,7 +274,7 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
             }
         }
         AsyncImage(
-            deck.track?.let(engine.offline::cover), null, contentScale = ContentScale.Fit,
+            deck.track?.let(engine::cover), null, contentScale = ContentScale.Fit,
             modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().height(cover).clip(RoundedCornerShape(8.dp)).background(Color(0xFF15121C)),
         )
         Fit(deck.track?.title ?: "Adicione uma música", Modifier.fillMaxWidth().height(40.dp), MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 1.2.em), lines = 3)
@@ -367,7 +368,7 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
             s.busy = true
             try { s.albums = emptyList(); s.results = listOf(withContext(Dispatchers.IO) { YouTube.track(id) }) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { s.clear(); s.note = "Não consegui abrir esse link." }
+            catch (e: Exception) { s.clear(); s.note = if (YouTube.refusal(e) == Refusal.AGE) "Essa música tem bloqueio de idade e não pode ser tocada. Escolha outra." else "Não consegui abrir esse link." }
             finally { s.busy = false }
         }
     }
@@ -465,7 +466,7 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
 
 @Composable
 private fun TrackRow(engine: MixEngine, t: Track, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) =
-    MediaRow(engine.offline.cover(t), t.title, "${clock(t.seconds * 1000)}${if (engine.offline.has(t.id)) " · offline" else ""} · ${t.artist}", wide, modifier, number, actions)
+    MediaRow(engine.cover(t), t.title, "${clock(t.seconds * 1000)}${if (engine.offline.has(t.id)) " · offline" else ""} · ${t.artist}", wide, modifier, number, actions)
 
 @Composable
 private fun MediaRow(cover: Any?, title: String, about: String, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -705,6 +706,11 @@ private fun SettingsTab(engine: MixEngine) = Column(Modifier.verticalScroll(reme
     if (engine.othersPause) Option("Continuar tocando com a câmera", store.keepPlaying, engine::keepPlaying)
     Option("Pular propaganda dentro do vídeo", store.skipAds, store::ads)
     Option("Pular introdução e falação", store.skipTalk, store::talk)
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Cache: ${songs(engine.cache.saved.size)} · ${engine.cache.bytes / 1_000_000} MB", Modifier.weight(1f))
+        OutlinedButton(engine::clearCache, enabled = engine.cache.saved.isNotEmpty()) { Text("Limpar cache") }
+    }
     HorizontalDivider()
     UpdateBox(engine)
 }

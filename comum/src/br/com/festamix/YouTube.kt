@@ -11,6 +11,7 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
@@ -39,17 +40,23 @@ data class Track(val id: String, val title: String, val artist: String, val seco
 class Album(val link: Link, val title: String, val author: String, val count: Long, val thumb: String?)
 
 /** [gain] nivela o volume entre músicas, a partir do volume que o próprio YouTube informa. */
-class Source(val url: String, val hls: Boolean, val gain: Float = 1f)
+class Source(val url: String, val hls: Boolean, val gain: Float = 1f) {
+    /** Recebe cada arquivo que o tocador baixar, para guardar no cache. */
+    @Volatile var sink: Sink? = null
+}
+
+fun interface Sink { fun put(url: String, bytes: ByteArray) }
 
 class HlsPart(val url: String, val ms: Long)
+
+/** O YouTube respondeu, mas não libera a música. */
+class Refused(reason: String) : Exception(reason)
 
 class HttpError(val code: Int) : Exception("HTTP $code")
 
 /** Busca e endereço de áudio do YouTube. Todas as funções bloqueiam: chame fora da thread principal. */
 object YouTube {
     const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-    private val OTHER = setOf("karaoke", "cover", "playback", "instrumental", "slowed", "8d", "nightcore", "react", "tutorial", "cifra")
-    private val COMMON = setOf("the", "and", "mc", "dos", "das", "grupo", "banda", "oficial", "official", "musica", "music", "feat", "topic")
     private const val SPARE_VERSION = "0.147.945"
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
@@ -102,6 +109,7 @@ object YouTube {
         .distinctBy { it.id }
 
     fun track(id: String): Track = try { trackInfo(id) } catch (e: IOException) { throw e } catch (e: Exception) {
+        if (refusal(e) == Refusal.AGE) throw e
         val d = player(id).getJSONObject("videoDetails")
         val covers = d.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
         Track(id, d.getString("title"), d.optString("author"), d.optString("lengthSeconds").toLongOrNull() ?: 0, covers?.optJSONObject(covers.length() - 1)?.optString("url"))
@@ -140,48 +148,42 @@ object YouTube {
      * Endereço do áudio. O HLS vem primeiro: nos testes, os links diretos às vezes
      * respondem 403 depois do primeiro trecho, o que cortaria a música no meio.
      */
-    fun resolve(id: String): Source = try { resolveMain(id) } catch (e: IOException) { throw e } catch (e: Exception) {
+    fun resolve(id: String): Source {
+        asked++
+        return resolver(id)
+    }
+
+    /** Quantas vezes o app pediu uma música ao YouTube desde que abriu. */
+    @Volatile var asked = 0
+        private set
+
+    /** Os testes trocam por respostas simuladas. */
+    internal var resolver: (String) -> Source = ::ask
+
+    internal fun ask(id: String): Source = try { resolveMain(id) } catch (e: IOException) { throw e } catch (e: Exception) {
+        val why = refusal(e)
+        if (why == Refusal.AGE) throw e
         // O acesso principal recusa todo conteúdo infantil ("This video is not available"); o de reserva aceita.
-        try { resolveSpare(id) } catch (e2: IOException) { throw e2 } catch (e2: Exception) { throw e }
+        try { resolveSpare(id) } catch (e2: IOException) { throw e2 } catch (e2: Exception) { throw if (why == Refusal.LIMIT) e else e2 }
     }
 
-    /** O áudio da música ou, se o YouTube não liberar essa publicação, o de outra da mesma música. */
-    fun open(t: Track): Pair<Track, Source> = try { t to resolve(t.id) } catch (e: ContentNotAvailableException) {
-        // Pedido para provar que não é robô é bloqueio da rede: outra publicação também falharia.
-        if (Regex("\\bbot\\b", RegexOption.IGNORE_CASE).containsMatchIn(e.message.orEmpty())) throw e
-        alternative(t) ?: throw e
-    }
-
-    private fun alternative(t: Track): Pair<Track, Source>? {
-        val query = "${t.title} ${t.artist}".trim()
-        val found = listOf(true, false).flatMap { songs -> try { search(query, songs) } catch (e: IOException) { throw e } catch (e: Exception) { emptyList() } }
-        for (c in similar(t, found).take(4)) {
-            try { return c.copy(auto = t.auto) to resolve(c.id) } catch (e: IOException) { throw e } catch (e: Exception) { continue }
+    /** O motivo da recusa, ou nulo se foi outro tipo de erro. */
+    fun refusal(e: Throwable): Refusal? {
+        val text = e.message.orEmpty()
+        fun has(r: String) = Regex(r, RegexOption.IGNORE_CASE).containsMatchIn(text)
+        return when {
+            e is ReCaptchaException || (e is HttpError && e.code == 429) || has("\\bbot\\b|robô") -> Refusal.LIMIT
+            e is AgeRestrictedContentException || has("your age|sua idade") -> Refusal.AGE
+            e is ContentNotAvailableException || e is Refused -> Refusal.BLOCKED
+            else -> null
         }
-        return null
-    }
-
-    private fun words(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}"), "")
-        .split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.toSet()
-
-    /** Publicações da mesma música: nome parecido, mesmo artista e duração próxima, sem karaokê nem cover. */
-    fun similar(t: Track, found: List<Track>): List<Track> {
-        val title = words(t.title.replace(Regex("[(\\[].*?[)\\]]"), "")).ifEmpty { words(t.title) }
-        val artist = words(t.artist).filterTo(HashSet()) { it.length > 2 && it !in COMMON }
-        val margin = maxOf(20L, t.seconds * 15 / 100)
-        return found.distinctBy { it.id }.filter { c ->
-            val name = words(c.title)
-            val all = name + words(c.artist)
-            c.id != t.id && kotlin.math.abs(c.seconds - t.seconds) <= margin && title.count { it in name } >= title.size * 0.75 &&
-                (artist.isEmpty() || artist.any { it in all }) && OTHER.none { it in name && it !in words(t.title) }
-        }.sortedBy { kotlin.math.abs(it.seconds - t.seconds) }
     }
 
     /** Consulta de reserva, com o mesmo tipo de acesso que o yt-dlp usa para vídeos infantis (ios_producer). */
     private fun player(id: String): JSONObject {
         val client = JSONObject().put("clientName", "IOS_PRODUCER").put("clientVersion", SPARE_VERSION).put("deviceMake", "Apple").put("deviceModel", "iPhone16,2")
             .put("osName", "iPhone").put("osVersion", "18.3.2.22D82").put("hl", "pt").put("gl", "BR")
-        val body = JSONObject().put("context", JSONObject().put("client", client)).put("videoId", id).put("contentCheckOk", true).put("racyCheckOk", true)
+        val body = JSONObject().put("context", JSONObject().put("client", client)).put("videoId", id)
         val req = okhttp3.Request.Builder().url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .header("User-Agent", "com.google.ios.youtubeproducer/$SPARE_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
@@ -190,7 +192,7 @@ object YouTube {
             if (!r.isSuccessful) throw HttpError(r.code)
             val o = JSONObject(r.body.string())
             val status = o.getJSONObject("playabilityStatus")
-            check(status.optString("status") == "OK") { status.optString("reason", "recusado") }
+            if (status.optString("status") != "OK") throw Refused(status.optString("reason", "recusado"))
             return o
         }
     }
