@@ -33,6 +33,13 @@ class Store(private val platform: Platform) {
     var keepPlaying by mutableStateOf(platform.read(KEEP) != "false")
         private set
     fun keep(v: Boolean) { keepPlaying = v; save(KEEP, v) }
+    var shuffle by mutableStateOf(platform.read("shuffle") == "true")
+        private set
+    /** Sem fim: quando a fila está acabando, entram as recomendadas do YouTube. */
+    var endless by mutableStateOf(platform.read("endless") == "true")
+        private set
+    fun shuffle(v: Boolean) { shuffle = v; save("shuffle", v) }
+    fun endless(v: Boolean) { endless = v; save("endless", v) }
     fun resetMix() { fade(FADE); start(0f); end(0f) }
 
     /** Equalizações salvas pela pessoa. */

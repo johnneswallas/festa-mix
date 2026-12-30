@@ -13,6 +13,7 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -23,12 +24,16 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.pow
 
-data class Track(val id: String, val title: String, val artist: String, val seconds: Long, val thumb: String?) {
+/** [auto]: posta na fila pelo Sem fim, e não por alguém. */
+data class Track(val id: String, val title: String, val artist: String, val seconds: Long, val thumb: String?, val auto: Boolean = false) {
     /** Diferencia duas entradas da mesma música na fila; copy() gera outra. */
     val uid: Long = uids.incrementAndGet()
 
     private companion object { val uids = java.util.concurrent.atomic.AtomicLong() }
 }
+
+/** Playlist encontrada na busca. [count] é negativo quando o YouTube não informa. */
+class Album(val link: Link, val title: String, val author: String, val count: Long, val thumb: String?)
 
 /** [gain] nivela o volume entre músicas, a partir do volume que o próprio YouTube informa. */
 class Source(val url: String, val hls: Boolean, val gain: Float = 1f)
@@ -63,6 +68,26 @@ object YouTube {
         val yt = ServiceList.YouTube
         val handler = yt.searchQHFactory.fromQuery(query, listOf(if (songs) "music_songs" else "videos"), "")
         return tracks(SearchInfo.getInfo(yt, handler).relatedItems.filterIsInstance<StreamInfoItem>())
+    }
+
+    fun searchPlaylists(query: String): List<Album> {
+        val yt = ServiceList.YouTube
+        return SearchInfo.getInfo(yt, yt.searchQHFactory.fromQuery(query, listOf("playlists"), "")).relatedItems.filterIsInstance<PlaylistInfoItem>()
+            .mapNotNull { p ->
+                val link = Link.parse(p.url)?.takeIf { it.list != null } ?: return@mapNotNull null
+                Album(link, p.name, p.uploaderName.orEmpty(), p.streamCount, cover(p.thumbnails.maxByOrNull { it.height }?.url))
+            }.distinctBy { it.link.list }
+    }
+
+    /** O que o YouTube sugere enquanto se digita. */
+    fun suggestions(text: String): List<String> = ServiceList.YouTube.suggestionExtractor.suggestionList(text)
+
+    /** Recomendadas a partir de uma música: a "mix" que o YouTube monta para ela ou, na falta, os vídeos relacionados. */
+    fun recommended(id: String): List<Track> {
+        val out = mutableListOf<Track>()
+        try { playlist(Link(id, "RD$id")) { out += it } } catch (e: Exception) { if (e is IOException) throw e }
+        if (out.count { it.id != id } < 5) out += tracks(StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$id").relatedItems.filterIsInstance<StreamInfoItem>())
+        return out.filter { it.id != id }.distinctBy { it.id }
     }
 
     private fun tracks(items: List<StreamInfoItem>): List<Track> = items

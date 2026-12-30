@@ -3,6 +3,7 @@ package br.com.festamix
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
@@ -33,7 +34,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -65,6 +69,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,6 +79,11 @@ private val DeckA = Color(0xFFFF7A45)
 private val DeckB = Color(0xFF35C9C0)
 private val CommunityCut = Color(0xFFFFD54A)
 private val MyCut = Color(0xFFFFFFFF)
+private val ShuffleIcon = ImageVector.Builder("aleatorio", 24.dp, 24.dp, 24f, 24f).addPath(
+    PathParser().parsePathString(
+        "M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zM14.83 13.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z",
+    ).toNodes(), fill = SolidColor(Color.White),
+).build()
 private val Colors = darkColorScheme(
     primary = DeckA, onPrimary = Color(0xFF2A0F04), secondary = DeckB,
     background = Color(0xFF15121C), surface = Color(0xFF15121C), surfaceVariant = Color(0xFF241F2F),
@@ -96,6 +106,7 @@ fun FestaApp(engine: MixEngine, keyboardOpen: Boolean = false, firstTab: Int = 0
 /** Setas e Enter no PC. Nulo no celular. */
 class KeyNav {
     internal val search = FocusRequester()
+    internal var opening = true
 
     /** Nada estava selecionado: a primeira seta seleciona a busca. */
     fun recover(e: KeyEvent): Boolean {
@@ -179,12 +190,11 @@ private fun Adjust(
 @Composable
 private fun FestaScreen(engine: MixEngine, keyboardOpen: Boolean, firstTab: Int, keys: KeyNav?) {
     val focus = LocalFocusManager.current
-    LaunchedEffect(keys) { if (keys != null && firstTab == 0) runCatching { keys.search.requestFocus() } }
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(engine.message) { engine.message?.let { snack.showSnackbar(it); engine.dismiss() } }
     var tab by rememberSaveable { mutableIntStateOf(firstTab) }
     var query by rememberSaveable { mutableStateOf("") }
-    var songs by rememberSaveable { mutableStateOf(true) }
+    var kind by rememberSaveable { mutableIntStateOf(SONGS) }
     val search = remember { SearchState() }
 
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
@@ -197,7 +207,7 @@ private fun FestaScreen(engine: MixEngine, keyboardOpen: Boolean, firstTab: Int,
                     names.forEachIndexed { i, s -> Tab(shown == i, { tab = i }) { Fit(s, Modifier.padding(horizontal = 3.dp, vertical = 14.dp), if (wide) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge) } }
                 }
                 when {
-                    shown == 0 -> SearchTab(engine, search, keys, wide, query, { query = it }, songs, { songs = it })
+                    shown == 0 -> SearchTab(engine, search, keys, wide, query, { query = it }, kind, { kind = it })
                     !wide && shown == 1 -> QueueTab(engine, false, keys != null)
                     names[shown] == "Equalizador" -> SoundTab(engine.store)
                     else -> SettingsTab(engine)
@@ -298,16 +308,29 @@ private fun CutMarks(marks: Marks, duration: Long, modifier: Modifier) = Canvas(
     }
 }
 
+private const val SONGS = 0
+private const val VIDEOS = 1
+private const val PLAYLISTS = 2
+
 private class SearchState {
     var results by mutableStateOf<List<Track>>(emptyList())
+    var albums by mutableStateOf<List<Album>>(emptyList())
+    /** Texto digitado que ainda não foi pesquisado; nulo não mostra sugestões. */
+    var typed by mutableStateOf<String?>(null)
+    var hints by mutableStateOf<List<String>>(emptyList())
+    /** Andamento da playlist que está entrando na fila e o que ela já pôs lá. */
+    var adding by mutableStateOf("")
+    var undo by mutableStateOf<Set<Long>>(emptySet())
+    fun clear() { results = emptyList(); albums = emptyList() }
     var busy by mutableStateOf(false)
     var note by mutableStateOf("Busque uma música, artista ou estilo.")
     var ask by mutableStateOf<Link?>(null)
     var job: Job? = null
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Boolean, query: String, onQuery: (String) -> Unit, songs: Boolean, onSongs: (Boolean) -> Unit) {
+private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Boolean, query: String, onQuery: (String) -> Unit, kind: Int, onKind: (Int) -> Unit) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     fun addPlaylist(link: Link) {
@@ -315,21 +338,26 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
         s.job?.cancel()
         s.job = scope.launch {
             s.busy = true
-            s.results = emptyList()
+            val uids = HashSet<Long>()
+            s.undo = uids
+            s.adding = "Abrindo playlist…"
             var total = 0
             var repeated = 0
             try {
                 // Página por página: as primeiras músicas já entram enquanto o resto é lido.
                 val pages = Channel<List<Track>>(Channel.UNLIMITED)
                 launch(Dispatchers.IO) { try { YouTube.playlist(link) { pages.trySend(it); ensureActive() }; pages.close() } catch (e: Exception) { pages.close(e) } }
-                for (page in pages) { val n = engine.addAll(page); total += n; repeated += page.size - n; s.note = "$total músicas na fila…" }
+                for (page in pages) { val n = engine.addAll(page, uids); total += n; repeated += page.size - n; s.undo = uids.toSet(); s.adding = "${songs(total)} na fila…" }
                 val skipped = if (repeated > 0) " $repeated já estavam lá e ficaram de fora." else ""
-                s.note = if (total + repeated == 0) "A playlist está vazia." else "$total músicas da playlist entraram na fila.$skipped"
+                s.adding = if (total + repeated == 0) "A playlist está vazia." else "${songs(total)} da playlist na fila.$skipped"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                s.note = if (total > 0) "A leitura parou no meio: $total músicas entraram na fila." else "Não consegui abrir a playlist. Ela pode ser privada, ou a internet falhou."
+                s.adding = if (total > 0) "A leitura parou no meio: ${songs(total)} na fila." else "Não consegui abrir a playlist. Ela pode ser privada, ou a internet falhou."
             } finally { s.busy = false }
+            delay(15_000)
+            s.adding = ""
+            s.undo = emptySet()
         }
     }
     fun openVideo(id: String) {
@@ -337,37 +365,51 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
         s.job?.cancel()
         s.job = scope.launch {
             s.busy = true
-            try { s.results = listOf(withContext(Dispatchers.IO) { YouTube.track(id) }) }
+            try { s.albums = emptyList(); s.results = listOf(withContext(Dispatchers.IO) { YouTube.track(id) }) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { s.results = emptyList(); s.note = "Não consegui abrir esse link." }
+            catch (e: Exception) { s.clear(); s.note = "Não consegui abrir esse link." }
             finally { s.busy = false }
         }
     }
-    fun go(onlySongs: Boolean) {
-        if (query.isBlank()) return
-        val link = Link.parse(query)
+    fun go(what: Int, text: String = query) {
+        s.typed = null
+        s.hints = emptyList()
+        if (text.isBlank()) return
+        val link = Link.parse(text)
         if (link != null) {
             when {
                 link.video != null && link.list != null -> s.ask = link
                 link.list != null -> addPlaylist(link)
                 link.video != null -> openVideo(link.video)
-                else -> { s.results = emptyList(); s.note = "Esse link não é de música nem de playlist." }
+                else -> { s.clear(); s.note = "Esse link não é de música nem de playlist." }
             }
             return
         }
         s.job?.cancel()
+        s.adding = ""
+        s.undo = emptySet()
         s.job = scope.launch {
             s.busy = true
             try {
-                s.results = withContext(Dispatchers.IO) { YouTube.search(query.trim(), onlySongs) }
-                s.note = "Nada encontrado para \"$query\"."
+                if (what == PLAYLISTS) { val a = withContext(Dispatchers.IO) { YouTube.searchPlaylists(text.trim()) }; s.clear(); s.albums = a }
+                else { val r = withContext(Dispatchers.IO) { YouTube.search(text.trim(), what == SONGS) }; s.clear(); s.results = r }
+                s.note = "Nada encontrado para \"$text\"."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                s.results = emptyList()
+                s.clear()
                 s.note = "A busca falhou. Confira a internet e tente de novo."
             } finally { s.busy = false }
         }
+    }
+    // Ao abrir o app a busca já fica escolhida; espera o primeiro quadro, quando o campo já existe.
+    LaunchedEffect(Unit) { if (keys?.opening == true) { keys.opening = false; withFrameNanos { }; runCatching { keys.search.requestFocus() } } }
+    LaunchedEffect(s.typed) {
+        val text = s.typed?.trim().orEmpty()
+        if (text.isEmpty() || Link.parse(text) != null) { s.hints = emptyList(); return@LaunchedEffect }
+        // Espera uma pausa na digitação para não perguntar a cada letra.
+        delay(200)
+        s.hints = withContext(Dispatchers.IO) { runCatching { YouTube.suggestions(text) }.getOrDefault(emptyList()) }.take(8)
     }
     s.ask?.let { link ->
         AlertDialog(
@@ -378,17 +420,34 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
     }
     Column(Modifier.padding(horizontal = 12.dp)) {
         OutlinedTextField(
-            query, onQuery, (if (keys != null) Modifier.focusRequester(keys.search) else Modifier).fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Buscar ou colar link do YouTube") },
-            trailingIcon = { TextButton({ if (keys == null) focus.clearFocus(); go(songs) }) { Text("Buscar") } },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { if (keys == null) focus.clearFocus(); go(songs) }),
+            query, { onQuery(it); s.typed = it }, (if (keys != null) Modifier.focusRequester(keys.search) else Modifier).fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Buscar ou colar link do YouTube") },
+            trailingIcon = { TextButton({ if (keys == null) focus.clearFocus(); go(kind) }) { Text("Buscar") } },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { if (keys == null) focus.clearFocus(); go(kind) }),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(songs, { onSongs(true); go(true) }, { Text("Músicas") })
-            FilterChip(!songs, { onSongs(false); go(false) }, { Text("Vídeos e remixes") })
+        if (s.hints.isNotEmpty()) {
+            LazyColumn(Modifier.padding(top = 4.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                items(s.hints) { h ->
+                    var chosen by remember { mutableStateOf(false) }
+                    Text(h, Modifier.fillMaxWidth().onFocusChanged { chosen = it.isFocused }.background(if (chosen) DeckA.copy(alpha = 0.35f) else Color.Transparent).clickable { onQuery(h); if (keys == null) focus.clearFocus(); go(kind, h) }.padding(horizontal = 14.dp, vertical = 11.dp))
+                }
+            }
+            return@Column
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Músicas", "Vídeos e remixes", "Playlists").forEachIndexed { i, n -> FilterChip(kind == i, { onKind(i); go(i) }, { Text(n) }) }
+        }
+        if (s.adding.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.adding, Modifier.weight(1f), color = DeckB, style = MaterialTheme.typography.bodyMedium)
+            if (s.undo.isNotEmpty()) TextButton({ s.job?.cancel(); engine.undo(s.undo); s.undo = emptySet(); s.adding = "" }) { Text("Desfazer") }
         }
         if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (s.results.isEmpty() && !s.busy) Text(s.note, Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (s.results.isEmpty() && s.albums.isEmpty() && s.adding.isEmpty() && !s.busy) Text(s.note, Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+            items(s.albums, key = { it.link.list!! }) { a ->
+                MediaRow(a.thumb, a.title, listOfNotNull(songs(a.count.toInt()).takeIf { a.count > 0 }, a.author.ifEmpty { null }).joinToString(" · "), wide) {
+                    FilledTonalButton({ addPlaylist(a.link) }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("+ Fila") }
+                }
+            }
             items(s.results, key = { it.id }) { t ->
                 val queued = engine.queue.any { it.id == t.id } || engine.decks.any { it.track?.id == t.id }
                 TrackRow(engine, t, wide) {
@@ -405,14 +464,18 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
 }
 
 @Composable
-private fun TrackRow(engine: MixEngine, t: Track, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun TrackRow(engine: MixEngine, t: Track, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) =
+    MediaRow(engine.offline.cover(t), t.title, "${clock(t.seconds * 1000)}${if (engine.offline.has(t.id)) " · offline" else ""} · ${t.artist}", wide, modifier, number, actions)
+
+@Composable
+private fun MediaRow(cover: Any?, title: String, about: String, wide: Boolean, modifier: Modifier = Modifier, number: Int? = null, actions: @Composable RowScope.() -> Unit) = Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
     if (number != null) Text("$number", Modifier.width(34.dp).padding(end = 8.dp), textAlign = TextAlign.End, maxLines = 1, softWrap = false, color = DeckA, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
-    AsyncImage(engine.offline.cover(t), null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
+    AsyncImage(cover, null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
     val detail = @Composable { m: Modifier ->
-        Text("${clock(t.seconds * 1000)}${if (engine.offline.has(t.id)) " · offline" else ""} · ${t.artist}", m, maxLines = if (wide) 1 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(about, m, maxLines = if (wide) 1 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Column(Modifier.weight(1f).padding(start = 10.dp, end = if (wide) 10.dp else 0.dp)) {
-        Text(t.title, maxLines = if (wide) 2 else 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+        Text(title, maxLines = if (wide) 2 else 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         // No celular os botões ficam embaixo, para o nome usar a largura toda.
         if (wide) detail(Modifier) else Row(verticalAlignment = Alignment.CenterVertically) { detail(Modifier.weight(1f)); actions() }
     }
@@ -458,6 +521,7 @@ private class DragState(val engine: MixEngine, val list: LazyListState) {
     companion object { const val HEADER = 1 }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
     val list = rememberLazyListState()
@@ -467,15 +531,21 @@ private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
     LazyColumn(state = list, contentPadding = PaddingValues(12.dp)) {
         item(key = "topo") {
             Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                val info = @Composable { m: Modifier ->
                     Text(
                         if (engine.queue.isEmpty()) "Fila vazia"
                         else "${engine.queue.size} na fila · ${clock(engine.queue.sumOf { it.seconds.coerceAtLeast(0) } * 1000)}",
-                        Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                        m, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                val buttons = @Composable {
+                    FilterChip(engine.store.shuffle, { engine.shuffle(!engine.store.shuffle) }, { Icon(ShuffleIcon, "Ordem aleatória", Modifier.size(20.dp)) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = DeckA, selectedLabelColor = Color(0xFF2A0F04)))
+                    FilterChip(engine.store.endless, { engine.store.endless(!engine.store.endless) }, { Text("Sem fim") }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = DeckA, selectedLabelColor = Color(0xFF2A0F04)))
                     TextButton({ keep.open = !keep.open }) { Text(if (keep.open) "Fechar" else "Playlists") }
                     if (engine.queue.isNotEmpty()) TextButton(engine::clearQueue) { Text("Limpar") }
                 }
+                if (wide) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { info(Modifier.weight(1f)); buttons() }
+                else { info(Modifier); FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center) { buttons() } }
                 if (keep.open) KeepBox(engine, keep)
                 else if (engine.offline.busy) Text(engine.offline.status, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = DeckB)
             }
@@ -530,7 +600,7 @@ private fun KeepBox(engine: MixEngine, s: KeepState) = Column(
     Check("Baixar para tocar offline", s.offline) { s.offline = it; s.note = "" }
     Button(
         {
-            val ok = !s.list || engine.playlists.save(name, party.distinctBy { it.id })
+            val ok = !s.list || engine.playlists.save(name, party.distinctBy { it.id }.map { it.copy(auto = false) })
             if (s.list) s.note = if (ok) "Playlist \"$name\" salva." else "Não consegui gravar. Confira o espaço livre."
             if (s.offline) off.download(party)
             if (ok) { s.list = false; s.offline = false; s.name = "" }

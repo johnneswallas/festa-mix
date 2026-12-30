@@ -85,11 +85,11 @@ class ControlesTest {
         fun press(k: List<Key>) = k.forEach { ui { val d = KeyEvent(it, KeyEventType.KeyDown); if (!scene.sendKeyEvent(d)) keys.recover(d); scene.sendKeyEvent(KeyEvent(it, KeyEventType.KeyUp)) }; frames() }
         fun shot(n: String) = System.getenv("FESTA_TELAS")?.let { File(it, "teclas-$n.png").writeBytes(ui { scene.render(t) }.encodeToData()!!.bytes) }
         frames(); shot("0")
-        // Da busca sobe para as abas, vai ao Equalizador e entra com Enter.
-        press(listOf(Key.DirectionUp)); shot("1")
+        // Da busca sobe para a aba logo acima, o Equalizador, e entra com Enter.
+        press(listOf(Key.DirectionUp, Key.Enter)); shot("1")
         var n = 0
         while (ui { engine.store.preset } == Sound.NORMAL && n++ < 12) {
-            press(listOf(if (n <= 2) Key.DirectionRight else if (n % 2 == 1) Key.DirectionDown else Key.DirectionRight, Key.Enter))
+            press(listOf(if (n % 2 == 1) Key.DirectionDown else Key.DirectionRight, Key.Enter))
         }
         shot("2")
         println("TECLAS passos=$n preset=${ui { engine.store.preset }}")

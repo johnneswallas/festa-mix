@@ -20,9 +20,9 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-fun Track.json(): JSONObject = JSONObject().put("id", id).put("t", title).put("a", artist).put("s", seconds).put("i", thumb ?: "")
+fun Track.json(): JSONObject = JSONObject().put("id", id).put("t", title).put("a", artist).put("s", seconds).put("i", thumb ?: "").apply { if (auto) put("auto", true) }
 
-fun trackOf(o: JSONObject) = Track(o.getString("id"), o.getString("t"), o.getString("a"), o.getLong("s"), o.getString("i").ifEmpty { null })
+fun trackOf(o: JSONObject) = Track(o.getString("id"), o.getString("t"), o.getString("a"), o.getLong("s"), o.getString("i").ifEmpty { null }, o.optBoolean("auto"))
 
 /** Playlists que a pessoa salvou, em um arquivo só. */
 class Playlists(root: File) {

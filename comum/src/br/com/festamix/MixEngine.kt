@@ -6,11 +6,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
@@ -135,14 +137,87 @@ class MixEngine(private val platform: Platform) {
         return true
     }
 
-    fun add(t: Track) { if (!repeated(t)) { queue += t.copy(); changed() } }
+    fun add(t: Track) { if (!repeated(t)) { insert(t.copy(auto = false)); changed() } }
 
-    /** Acrescenta só as que ainda não estão na fila nem nos decks; devolve quantas entraram. */
-    fun addAll(tracks: List<Track>): Int {
+    /** As da pessoa ficam antes das que o Sem fim pôs; com a ordem aleatória, em posição sorteada. */
+    private fun insert(t: Track) {
+        val end = queue.indexOfLast { !it.auto } + 1
+        queue.add(if (store.shuffle) (0..end).random() else end, t)
+    }
+
+    /** Embaralha a fila na hora. Desligar mantém a ordem como está. */
+    fun shuffle(on: Boolean) {
+        store.shuffle(on)
+        if (!on) return
+        val (auto, mine) = queue.partition { it.auto }
+        queue.clear()
+        queue += mine.shuffled() + auto.shuffled()
+        store()
+    }
+
+    /** Acrescenta só as que ainda não estão na fila nem nos decks; devolve quantas entraram, com os uids em [uids]. */
+    fun addAll(tracks: List<Track>, uids: MutableSet<Long>? = null): Int {
         val fresh = tracks.filter { where(it.id) == null }.distinctBy { it.id }
-        queue += fresh
+        fresh.forEach { insert(it); uids?.add(it.uid) }
         changed()
         return fresh.size
+    }
+
+    /** Tira o que entrou junto, menos o que já está tocando. */
+    fun undo(uids: Set<Long>) {
+        queue.removeAll { it.uid in uids }
+        decks.forEach { if (it.track?.uid in uids && !it.started && !(it === current && playing)) it.clear() }
+        changed()
+    }
+
+    /** O que já tocou desde que o app abriu, para o Sem fim não repetir. */
+    private val played = LinkedHashMap<String, Track>()
+    private var seeking = false
+    private var seekAt = 0L
+
+    private fun nameOf(t: Track) = t.title.lowercase().replace(Regex("[(\\[].*?[)\\]]"), "").filter { it.isLetterOrDigit() }.ifEmpty { t.id }
+
+    /** Sem fim: com a fila acabando, busca mais músicas parecidas com a última. */
+    private fun refill() {
+        decks.forEach { d -> d.track?.let { if (d.started) played[it.id] = it } }
+        if (!store.endless || seeking || queue.size > LOW || System.nanoTime() / 1_000_000 < seekAt) return
+        val seeds = (listOfNotNull(queue.lastOrNull(), next.track, current.track, played.values.lastOrNull()) + played.values.shuffled().take(2)).distinctBy { it.id }
+        if (seeds.isEmpty()) return
+        seeking = true
+        scope.launch {
+            try {
+                var fresh = emptyList<Track>()
+                for (s in seeds) {
+                    fresh = unheard(withContext(Dispatchers.IO) { YouTube.recommended(s.id) })
+                    if (fresh.isNotEmpty()) break
+                }
+                // Já tocou tudo o que o YouTube recomenda: melhor repetir do que parar.
+                if (fresh.isEmpty()) played.clear()
+                enqueue(fresh)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Sem YouTube: espera voltar e, se a fila zerar, usa as baixadas.
+                if (queue.isEmpty()) {
+                    val saved = offline.saved.values.filter { where(it.id) == null }.shuffled()
+                    enqueue(saved.filter { it.id !in played }.ifEmpty { saved })
+                }
+            } finally {
+                seeking = false
+                seekAt = System.nanoTime() / 1_000_000 + 15_000
+            }
+        }
+    }
+
+    private fun unheard(found: List<Track>): List<Track> {
+        val names = (played.values + party()).mapTo(HashSet(), ::nameOf)
+        return found.filter { it.seconds in 1..MAX_SECONDS && it.id !in played && where(it.id) == null && names.add(nameOf(it)) }
+    }
+
+    private fun enqueue(tracks: List<Track>) {
+        if (!store.endless || tracks.isEmpty()) return
+        queue += tracks.take(BATCH).map { it.copy(auto = true) }
+        changed()
     }
 
     /** As músicas dos dois decks, a atual primeiro, e a fila. */
@@ -154,7 +229,7 @@ class MixEngine(private val platform: Platform) {
     }
 
     fun load(tracks: List<Track>) {
-        val n = addAll(tracks.map { it.copy() })
+        val n = addAll(tracks.map { it.copy(auto = false) })
         message = if (n == 0) "Essas músicas já estão na fila ou nos decks." else "$n ${if (n == 1) "música entrou" else "músicas entraram"} na fila."
     }
 
@@ -254,6 +329,7 @@ class MixEngine(private val platform: Platform) {
     private fun tick(dt: Long) {
         decks.forEach { it.tick() }
         rescue()
+        refill()
         val home = active.toFloat()
         if (gliding) {
             val step = dt / 600f
@@ -292,5 +368,12 @@ class MixEngine(private val platform: Platform) {
         if (away > 0.02f && n.canPlay && !n.started) n.run(true)
         if (away >= 0.99f && n.started) commit()
         else if (away <= 0.01f && !mixing && n.started) n.run(false)
+    }
+
+    private companion object {
+        /** Com esta quantidade ou menos na fila, o Sem fim busca mais. */
+        const val LOW = 2
+        const val BATCH = 10
+        const val MAX_SECONDS = 600L
     }
 }

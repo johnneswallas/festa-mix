@@ -1,8 +1,4 @@
-- Playlists: na fila, toque em Playlists, marque "Salvar playlist" e/ou "Baixar para tocar offline" e confirme. Entram as músicas da fila e dos dois decks.
-- Sem internet, as músicas baixadas passam na frente para a festa não parar.
-- Celular: nomes das abas e das músicas não ficam mais cortados.
-- Celular: ganho de volume bem mais forte acima de 100%.
-- Celular: a música continua tocando com a câmera aberta. Dá para desligar em Ajustes.
-- PC: ao clicar em um controle ou botão, as setas do teclado seguem a partir dele.
-- Tela mais limpa, sem os textos de explicação.
-- Corrigido: "Procurar atualização" dizia que não havia internet quando o GitHub limitava as consultas da rede.
+- Fila: botão de ordem aleatória.
+- Fila: botão Sem fim. Quando a fila está acabando, entram músicas recomendadas pelo YouTube, para a festa nunca parar.
+- Busca: nova opção Playlists. Um clique em "+ Fila" põe a playlist inteira.
+- Busca: sugestões do YouTube enquanto você digita.
