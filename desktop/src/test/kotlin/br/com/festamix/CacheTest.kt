@@ -8,10 +8,12 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import javax.sound.sampled.SourceDataLine
 
 /** Cache, bloqueio de idade e bloqueio da rede, com um YouTube de mentira neste computador: não usa a internet. */
 class CacheTest {
@@ -45,7 +47,7 @@ class CacheTest {
 
     private fun source(id: String) = Source("http://127.0.0.1:${server.address.port}/expire/${System.currentTimeMillis() / 1000 + 21_600}/$id/lista.m3u8", true, 0.5f)
     private fun track(id: String) = Track(id.padEnd(11, '_'), "Musica $id", "Teste", 40, null)
-    private fun engine(waits: List<Long>? = null, limit: Long? = null) = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true)), waits, limit) }
+    private fun engine(waits: List<Long>? = null, limit: Long? = null) = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true, output = { fakeLine() })), waits, limit) }
     private fun MixEngine.quit() = ui { pause(); clearQueue(); decks.forEach { it.clear() } }
 
     @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask }
@@ -135,4 +137,34 @@ class CacheTest {
         waitFor("toca do cache", 12) { e.current.track?.id == saved.id && e.current.started }
         assertTrue(ui { e.party().any { it.id == x.id } }); ui { e.store.endless(false) }; e.quit()
     }
+}
+
+/** Placa de som de mentira, que anda no tempo real: o servidor do GitHub não tem nenhuma. */
+fun fakeLine(): SourceDataLine {
+    val lock = Any()
+    var size = 0; var written = 0L; var base = 0L; var since = 0L
+    fun played() = if (since == 0L) base else minOf(written, base + (System.nanoTime() - since) * 441 / 10_000_000 * 4)
+    fun hold() { base = played(); since = 0 }
+    return Proxy.newProxyInstance(SourceDataLine::class.java.classLoader, arrayOf(SourceDataLine::class.java)) { _, m, args ->
+        when (m.name) {
+            "open" -> { size = args!![1] as Int; null }
+            "start" -> synchronized(lock) { if (since == 0L) since = System.nanoTime(); null }
+            "stop", "close" -> synchronized(lock) { hold(); null }
+            "flush" -> synchronized(lock) { hold(); written = base; null }
+            "getBufferSize" -> size
+            "available" -> synchronized(lock) { size - (written - played()).toInt() }
+            "getLongFramePosition" -> synchronized(lock) { played() / 4 }
+            "write" -> {
+                val n = args!![2] as Int
+                while (synchronized(lock) { size - (written - played()) < n }) Thread.sleep(2)
+                synchronized(lock) {
+                    // Ficou vazia: o relógio recomeça daqui, sem compensar o tempo parado.
+                    if (since != 0L && played() == written) { base = written; since = System.nanoTime() }
+                    written += n
+                }
+                n
+            }
+            else -> throw UnsupportedOperationException(m.name)
+        }
+    } as SourceDataLine
 }

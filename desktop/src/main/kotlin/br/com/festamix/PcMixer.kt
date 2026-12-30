@@ -18,7 +18,7 @@ private const val BLOCK = 512
  *  - decodificar: um deck por vez, primeiro o que está tocando;
  *  - baixar: a música atual inteira e só depois a próxima.
  */
-class PcMixer(private val mute: Boolean = false) {
+class PcMixer(private val mute: Boolean = false, private val output: (AudioFormat) -> SourceDataLine = AudioSystem::getSourceDataLine) {
     @Volatile var sound = Sound()
     /** Falhas de som desde a abertura: a placa ficou sem áudio, ou um deck ficou sem áudio pronto. */
     @Volatile var dry = 0
@@ -97,7 +97,7 @@ class PcMixer(private val mute: Boolean = false) {
             mix.fill(0f)
             var any = false
             for (v in live) if (v.mixInto(mix)) any = true
-            val l = line ?: AudioSystem.getSourceDataLine(format).apply { open(format, RATE / 4 * 4) }.also { line = it }
+            val l = line ?: output(format).apply { open(format, RATE / 4 * 4) }.also { line = it }
             if (!any) {
                 // Nada pronto (carregando ou fim): deixa a saída esvaziar e recomeça com reserva.
                 if (on && l.available() >= l.bufferSize) { l.stop(); on = false }

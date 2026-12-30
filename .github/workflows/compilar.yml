@@ -14,6 +14,10 @@ jobs:
         with: { distribution: temurin, java-version: 17, cache: gradle }
       - run: ./gradlew :desktop:test :desktop:packageMsi
         shell: bash
+      - name: Mostrar o teste que falhou
+        if: failure()
+        shell: bash
+        run: python .github/falhas.py desktop/build/test-results/test
       - name: Atualizar da 1.0.1 para esta versão
         shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
