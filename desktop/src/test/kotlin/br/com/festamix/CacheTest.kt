@@ -81,7 +81,7 @@ class CacheTest : Simulado() {
         ui { e.cache.keep(e.cache.record(source(saved.id)), saved, emptyList()) }; waitFor("guardada", 10) { e.cache.has(saved.id) }
         val before = YouTube.asked
         ui { e.addAll(listOf(x, y, saved)); e.play() }
-        waitFor("anotado no log, sem aviso na tela", 5) { e.log.lines.any { "limitou esta rede" in it } && e.message == null }
+        waitFor("anotado no log, sem aviso na tela", 5) { e.log.lines.any { "recusou os pedidos" in it } && e.message == null }
         waitFor("toca a do aparelho", 12) { e.current.track?.id == saved.id && e.current.started }
         assertEquals("nada se perde", setOf(x.id, y.id, saved.id), ui { e.party().map { it.id }.toSet() })
         Thread.sleep(3_000)

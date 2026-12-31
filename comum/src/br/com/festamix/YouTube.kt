@@ -57,7 +57,7 @@ class HttpError(val code: Int) : Exception("HTTP $code")
 /** Busca e endereço de áudio do YouTube. Todas as funções bloqueiam: chame fora da thread principal. */
 object YouTube {
     const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-    private const val SPARE_VERSION = "0.147.945"
+    private const val LIGHT_VERSION = "0.147.945"
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
 
@@ -185,11 +185,21 @@ object YouTube {
     /** Os testes trocam por respostas simuladas. */
     internal var resolver: (String) -> Source = ::ask
 
-    internal fun ask(id: String): Source = try { resolveMain(id) } catch (e: IOException) { throw e } catch (e: Exception) {
-        val why = refusal(e)
-        if (why == Refusal.AGE) throw e
-        // O acesso principal recusa todo conteúdo infantil ("This video is not available"); o de reserva aceita.
-        try { resolveSpare(id) } catch (e2: IOException) { throw e2 } catch (e2: Exception) { throw if (why == Refusal.LIMIT) e else e2 }
+    internal fun ask(id: String): Source = either({ resolveLight(id) }, { resolveFull(id) })
+
+    /**
+     * O acesso leve faz um pedido por música e aceita conteúdo infantil; o completo, do extrator, faz cinco e se
+     * apresenta como visitante novo a cada vez, o que pode parecer robô. Por isso ele é só a reserva.
+     */
+    internal fun <T> either(light: () -> T, full: () -> T): T = try { light() } catch (e: IOException) { throw e } catch (e: Exception) {
+        if (refusal(e) == Refusal.AGE) throw e
+        try { full() } catch (e2: IOException) { throw e2 } catch (e2: Exception) {
+            val why = refusal(e2)
+            // O completo recusa todo conteúdo infantil: sozinha, a recusa dele não diz nada sobre a música.
+            val (main, other) = if (why == Refusal.AGE || (why == Refusal.LIMIT && refusal(e) != Refusal.LIMIT)) e2 to e else e to e2
+            if (main !== other) main.addSuppressed(other)
+            throw main
+        }
     }
 
     /** O motivo da recusa, ou nulo se foi outro tipo de erro. */
@@ -204,15 +214,15 @@ object YouTube {
         }
     }
 
-    /** Consulta de reserva, com o mesmo tipo de acesso que o yt-dlp usa para vídeos infantis (ios_producer). */
+    /** Consulta direta, com o mesmo tipo de acesso que o yt-dlp usa para vídeos infantis (ios_producer). */
     private fun player(id: String): JSONObject {
-        val client = JSONObject().put("clientName", "IOS_PRODUCER").put("clientVersion", SPARE_VERSION).put("deviceMake", "Apple").put("deviceModel", "iPhone16,2")
+        val client = JSONObject().put("clientName", "IOS_PRODUCER").put("clientVersion", LIGHT_VERSION).put("deviceMake", "Apple").put("deviceModel", "iPhone16,2")
             .put("osName", "iPhone").put("osVersion", "18.3.2.22D82").put("hl", "pt").put("gl", "BR")
         val body = JSONObject().put("context", JSONObject().put("client", client)).put("videoId", id)
         val req = okhttp3.Request.Builder().url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .header("User-Agent", "com.google.ios.youtubeproducer/$SPARE_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
-            .header("X-YouTube-Client-Name", "92").header("X-YouTube-Client-Version", SPARE_VERSION).build()
+            .header("User-Agent", "com.google.ios.youtubeproducer/$LIGHT_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+            .header("X-YouTube-Client-Name", "92").header("X-YouTube-Client-Version", LIGHT_VERSION).build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw HttpError(r.code)
             val o = JSONObject(r.body.string())
@@ -222,14 +232,14 @@ object YouTube {
         }
     }
 
-    private fun resolveSpare(id: String): Source {
+    private fun resolveLight(id: String): Source {
         val o = player(id)
         val master = get(o.getJSONObject("streamingData").getString("hlsManifestUrl"))
         val lufs = o.optJSONObject("playerConfig")?.optJSONObject("audioConfig")?.optDouble("perceptualLoudnessDb")?.takeIf { !it.isNaN() }?.toFloat()
         return Source(checkNotNull(audioPlaylist(master)) { "Sem áudio disponível" }, true, if ("YT-EXT-ABSOLUTE-LOUDNESS" in master || lufs == null) gain(master) else gain(lufs))
     }
 
-    private fun resolveMain(id: String): Source {
+    private fun resolveFull(id: String): Source {
         val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$id")
         info.hlsUrl?.takeIf { it.isNotBlank() }?.let { master ->
             runCatching { get(master).let { m -> audioPlaylist(m)?.let { Source(it, true, gain(m)) } } }.getOrNull()?.let { return it }

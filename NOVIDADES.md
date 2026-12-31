@@ -1,5 +1,3 @@
-- Trocar de aba não interrompe mais uma playlist que está entrando na fila.
-- Se a música travar, entra logo a próxima que estiver pronta.
-- Sem fim continua com as músicas do aparelho se o YouTube falhar.
-- Internet que cai e volta: downloads e músicas continuam de onde dá, sem insistir à toa.
-- Ajuda nova em Ajustes, e menos texto nas telas.
+- O app faz 1 pedido ao YouTube por música, em vez de 5: menos chance de ser confundido com robô.
+- As músicas abrem mais rápido.
+- O Log mostra o motivo completo quando o YouTube recusa.

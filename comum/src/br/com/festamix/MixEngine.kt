@@ -168,7 +168,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private fun online() = net == null || net?.id != null
 
     /** Só no log: o app tenta de novo sozinho. */
-    private fun limited(wait: Long) = log.add("O YouTube limitou esta rede. Nova tentativa em ${wait / 1000} s")
+    private fun limited(wait: Long) = log.add("O YouTube recusou os pedidos por enquanto. Nova tentativa em ${wait / 1000} s")
 
     private fun explain(t: Track, why: Refusal) {
         message = if (why == Refusal.AGE) "\"${t.title}\" tem bloqueio de idade e não pode ser tocada. Escolha outra."

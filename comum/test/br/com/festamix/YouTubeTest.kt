@@ -2,6 +2,7 @@ package br.com.festamix
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -43,7 +44,25 @@ class YouTubeTest {
         assertNull(YouTube.refusal(HttpError(404))); assertNull(YouTube.refusal(java.io.IOException("sem rede")))
     }
 
-    /** O acesso principal do extrator recusa conteúdo infantil; o de reserva tem de assumir. */
+    @Test fun acessoLevePrimeiroECompletoSoNaFalta() {
+        val bot = "Sign in to confirm you're not a bot"
+        var full = 0
+        assertEquals("leve", YouTube.either({ "leve" }, { full++; "completo" })); assertEquals(0, full)
+        assertEquals("completo", YouTube.either({ throw Refused(bot) }, { "completo" }))
+        fun fails(light: Exception, other: Exception) = assertThrows(Exception::class.java) { YouTube.either({ throw light }, { full++; throw other }) }
+        // Infantil: o completo sempre recusa, e isso não pode esconder o limite nem tirar a música da fila.
+        val e = fails(Refused(bot), ContentNotAvailableException("This video is not available"))
+        assertEquals(Refusal.LIMIT, YouTube.refusal(e)); assertEquals(1, e.suppressed.size)
+        assertNull(YouTube.refusal(fails(HttpError(404), ContentNotAvailableException("This video is not available"))))
+        assertEquals(Refusal.LIMIT, YouTube.refusal(fails(Refused("indisponível"), ContentNotAvailableException(bot))))
+        assertEquals(Refusal.BLOCKED, YouTube.refusal(fails(Refused("indisponível"), IllegalStateException("formato"))))
+        full = 0
+        assertEquals(Refusal.AGE, YouTube.refusal(fails(Refused("Sign in to confirm your age"), IllegalStateException())))
+        fails(java.io.IOException("sem rede"), IllegalStateException())
+        assertEquals("idade e falta de rede não insistem no outro acesso", 0, full)
+    }
+
+    /** O acesso completo recusa conteúdo infantil; o leve tem de aceitar. */
     @Test fun musicaInfantilToca() {
         assumeTrue(System.getenv("FESTA_ONLINE") == "1")
         YouTube.init()

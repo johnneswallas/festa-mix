@@ -156,7 +156,7 @@ class Deck(
                     // A música saiu do deck durante a consulta: o erro não vale para a que entrou.
                     currentCoroutineContext().ensureActive()
                     val why = YouTube.refusal(e)
-                    val text = if (why == Refusal.LIMIT) "Resposta do YouTube para \"${t.title}\": ${e.message}" else "\"${t.title}\" não abriu: $e"
+                    val text = if (why == Refusal.LIMIT) "Resposta do YouTube para \"${t.title}\": ${e.message}" + e.suppressed.joinToString("") { "; no outro acesso: ${it.message}" } else "\"${t.title}\" não abriu: $e"
                     if (why != Refusal.AGE && why != Refusal.BLOCKED && text != said) { said = text; library.log.add(text) }
                     when (why) {
                         // O gate segura a próxima tentativa; a música continua no deck.
