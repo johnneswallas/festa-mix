@@ -1,6 +1,7 @@
 package br.com.festamix
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -42,6 +43,18 @@ class YouTubeTest {
         assertEquals(Refusal.AGE, YouTube.refusal(Refused("Faça login para confirmar sua idade")))
         assertEquals(Refusal.LIMIT, YouTube.refusal(HttpError(429)))
         assertNull(YouTube.refusal(HttpError(404))); assertNull(YouTube.refusal(java.io.IOException("sem rede")))
+    }
+
+    @Test fun reconheceAMesmaGravacao() {
+        fun t(title: String, artist: String, s: Long, id: String = title + artist) = Track(id, title, artist, s, null)
+        val a = t("Entregador de Flor (Ao Vivo em Brasília)", "Diego & Victor Hugo", 191)
+        assertTrue(YouTube.same(t("Diego e Victor Hugo - Entregador de Flor Ao Vivo em Brasilia (Vídeo Oficial)", "Diego e Victor Hugo", 191), a))
+        assertTrue(YouTube.same(a, t(a.title, a.artist, 192, "outra")))
+        assertFalse("mesma publicação", YouTube.same(a, a))
+        assertFalse("outro artista", YouTube.same(a, t(a.title, "Guilherme & Benuto", 191)))
+        assertFalse("outra versão", YouTube.same(a, t("Entregador de Flor", a.artist, 191)))
+        assertFalse("remix", YouTube.same(a, t(a.title + " Remix", a.artist, 191)))
+        assertFalse("outra duração", YouTube.same(a, t(a.title, a.artist, 162, "x")))
     }
 
     @Test fun acessoLevePrimeiroECompletoSoNaFalta() {

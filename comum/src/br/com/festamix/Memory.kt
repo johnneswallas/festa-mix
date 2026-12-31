@@ -33,7 +33,8 @@ class Memory(root: File, private val scope: CoroutineScope) {
         runCatching {
             val o = JSONObject(file.readText())
             o.getJSONObject("enderecos").let { a -> for (k in a.keys()) a.getJSONObject(k).let { addresses[k] = Address(it.getString("u"), it.getDouble("g").toFloat(), it.getLong("t")) } }
-            o.getJSONObject("recusas").let { a -> for (k in a.keys()) a.getJSONObject(k).let { no[k] = No(Refusal.valueOf(it.getString("r")), it.getLong("t")) } }
+            // Nome novo: as recusas de antes da 1.1.17 não tinham procurado outra publicação da música.
+            o.getJSONObject("recusas2").let { a -> for (k in a.keys()) a.getJSONObject(k).let { no[k] = No(Refusal.valueOf(it.getString("r")), it.getLong("t")) } }
         }
     }
 
@@ -63,7 +64,7 @@ class Memory(root: File, private val scope: CoroutineScope) {
         no.values.removeAll { it.until < t }
         val o = JSONObject()
             .put("enderecos", JSONObject().also { a -> addresses.forEach { (k, v) -> a.put(k, JSONObject().put("u", v.url).put("g", v.gain.toDouble()).put("t", v.until)) } })
-            .put("recusas", JSONObject().also { a -> no.forEach { (k, v) -> a.put(k, JSONObject().put("r", v.why.name).put("t", v.until)) } })
+            .put("recusas2", JSONObject().also { a -> no.forEach { (k, v) -> a.put(k, JSONObject().put("r", v.why.name).put("t", v.until)) } })
             .toString()
         scope.launch {
             writing.withLock {

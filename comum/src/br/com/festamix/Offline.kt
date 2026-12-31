@@ -188,7 +188,7 @@ class Offline(
     private suspend fun fetch(t: Track): Long {
         // Já está no cache: copia, sem consultar nada.
         if (cache.has(t.id)) withContext(Dispatchers.IO) { copyFrom(cache, t.id) }?.let { return it }
-        val source = memory.address(t.id) ?: gate.pass(false) { withContext(Dispatchers.IO) { YouTube.resolve(t.id) } }
+        val source = memory.address(t.id) ?: gate.pass(false) { withContext(Dispatchers.IO) { YouTube.resolve(t) } }
         check(source.hls) { "Formato sem suporte offline" }
         return withContext(Dispatchers.IO) { record(source).finish(t, runCatching { YouTube.segments(t.id, Store.CATEGORIES) }.getOrNull()) }
     }

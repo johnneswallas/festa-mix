@@ -39,11 +39,11 @@ class BuscaTest {
         }
         frames(8) // Sem clicar: ao abrir, o campo já aceita o texto.
         val source = JLabel()
-        for (c in "piseir") {
-            val took = ui { scene.sendKeyEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, c.code, nativeEvent = java.awt.event.KeyEvent(source, java.awt.event.KeyEvent.KEY_TYPED, 0, 0, 0, c))) }
-            if (c == 'p') println("BUSCA tecla aceita: $took")
-            frames(1)
-        }
+        fun type(text: String) = text.forEach { c -> ui { scene.sendKeyEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, c.code, nativeEvent = java.awt.event.KeyEvent(source, java.awt.event.KeyEvent.KEY_TYPED, 0, 0, 0, c))) }; frames(1) }
+        // O ✕ apaga tudo e o cursor fica no campo: se sobrasse o "zzqxw", a busca abaixo não acharia nada.
+        type("zzqxw"); shot("0-antes-do-x")
+        click(1130f, 88f); shot("0-depois-do-x")
+        type("piseir")
         frames(60); shot("1-sugestoes")
         press(Key.DirectionDown); press(Key.DirectionDown); shot("2-seta"); press(Key.Enter)
         frames(120); shot("3-resultado")

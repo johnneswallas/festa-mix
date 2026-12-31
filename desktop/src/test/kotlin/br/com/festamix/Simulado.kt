@@ -32,6 +32,7 @@ abstract class Simulado {
         val head = byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, (0x80 or (n shr 11)).toByte(), (n shr 3).toByte(), (((n and 7) shl 5) or 0x1F).toByte(), 0xFC.toByte())
         ByteArray(215 * n) { val i = it % n; if (i < 7) head[i] else body[i - 7] }
     }
+    init { YouTube.finder = { emptyList() } }
     @Volatile protected var net = Net("wifi", false)
     /** Demora de cada arquivo. */
     @Volatile protected var slow = 0L
@@ -55,7 +56,7 @@ abstract class Simulado {
     protected fun engine(waits: List<Long>? = null, limit: Int? = null, calm: Long = 20) = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true, output = { fakeLine() }), { net }), waits, limit, calm) }
     protected fun MixEngine.quit() = ui { pause(); clearQueue(); decks.forEach { it.clear() } }
 
-    @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask }
+    @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask; YouTube.finder = YouTube::findSongs }
 }
 
 /** Placa de som de mentira, que anda no tempo real: o servidor do GitHub não tem nenhuma. */

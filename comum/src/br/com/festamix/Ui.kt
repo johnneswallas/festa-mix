@@ -27,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
@@ -441,7 +442,12 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
     Column(Modifier.padding(horizontal = 12.dp)) {
         OutlinedTextField(
             query, { onQuery(it); s.typed = it }, (if (keys != null) Modifier.focusRequester(keys.search) else Modifier).fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("Buscar ou colar link do YouTube") },
-            trailingIcon = { TextButton({ if (keys == null) focus.clearFocus(); go(kind) }) { Text("Buscar") } },
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (query.isNotEmpty()) ClearText { onQuery(""); s.typed = "" }
+                    TextButton({ if (keys == null) focus.clearFocus(); go(kind) }) { Text("Buscar") }
+                }
+            },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { if (keys == null) focus.clearFocus(); go(kind) }),
         )
         if (s.hints.isNotEmpty()) {
@@ -792,3 +798,8 @@ private fun LogBox(engine: MixEngine) = Column {
     }
     if (open) Text(engine.log.lines.takeLast(40).asReversed().joinToString("\n").ifEmpty { "Nenhum erro." }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
+
+/** Limpa a barra de pesquisa. Não recebe foco: o cursor continua no campo, e as setas não param aqui. */
+@Composable
+fun ClearText(onClick: () -> Unit) =
+    IconButton(onClick, Modifier.size(40.dp).focusProperties { canFocus = false }.semantics { contentDescription = "Limpar" }) { Text("✕") }

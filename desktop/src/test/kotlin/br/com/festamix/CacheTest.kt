@@ -58,6 +58,20 @@ class CacheTest : Simulado() {
         assertEquals(ui { e.cache.sizes.values.sum() }, ui { e.cache.bytes }); e.quit()
     }
 
+    @Test fun bloqueadaTocaPelaOutraPublicacao() {
+        val gone = track("presa"); val twin = track("livre").copy(title = gone.title); val age = track("idade")
+        YouTube.resolver = { id -> when (id) { gone.id -> throw Refused("This video is not available"); age.id -> throw Refused("Sign in to confirm your age"); else -> source(id) } }
+        val asked = mutableListOf<String>()
+        YouTube.finder = { asked += it; listOf(track("remix").copy(title = "Musica presa remix"), twin) }
+        val e = engine(); ui { e.add(gone); e.play() }
+        waitFor("a presa toca", 15) { e.current.track?.id == gone.id && e.current.started && e.current.position > 500 }
+        assertNull(ui { e.message }); assertNull(ui { e.memory.refused(gone.id) })
+        assertTrue(ui { e.log.lines.any { twin.id in it } })
+        ui { e.offline.download(listOf(gone)) }; waitFor("baixada", 15) { e.offline.has(gone.id) }
+        ui { e.add(age) }; waitFor("idade só avisa", 10) { e.message?.contains("bloqueio de idade") == true }
+        assertEquals("idade não procura outra", listOf("Musica presa Teste"), asked.distinct()); e.quit()
+    }
+
     @Test fun bloqueadaAvisaESaiDaFila() {
         val age = track("idade"); val gone = track("presa"); val ok = track("boa")
         YouTube.resolver = { id -> when (id) { age.id -> throw Refused("Sign in to confirm your age"); gone.id -> throw Refused("This video is not available"); else -> source(id) } }

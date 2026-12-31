@@ -185,7 +185,6 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     /** O YouTube não libera esta música: avisa, tira da fila e segue. */
     private fun onRefused(deck: Deck, t: Track, why: Refusal) {
         memory.refuse(t.id, why)
-        log.add("\"${t.title}\" recusada: $why")
         queue.removeAll { it.id == t.id }
         explain(t, why)
         deck.clear()

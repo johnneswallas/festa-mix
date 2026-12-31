@@ -146,8 +146,9 @@ class Deck(
                 try {
                     awaitNet()
                     asking = true
-                    source = library.gate.pass { runInterruptible(Dispatchers.IO) { YouTube.resolve(t.id) } }
+                    source = library.gate.pass { runInterruptible(Dispatchers.IO) { YouTube.resolve(t) } }
                     library.memory.remember(t.id, source)
+                    source.instead?.let { library.log.add("\"${t.title}\": publicação ${t.id} bloqueada pelo YouTube; tocando a mesma música pela ${it.id}") }
                     // O YouTube respondeu: o áudio tem o tempo inteiro para chegar.
                     restartWait()
                 } catch (e: CancellationException) {
@@ -156,8 +157,9 @@ class Deck(
                     // A música saiu do deck durante a consulta: o erro não vale para a que entrou.
                     currentCoroutineContext().ensureActive()
                     val why = YouTube.refusal(e)
-                    val text = if (why == Refusal.LIMIT) "Resposta do YouTube para \"${t.title}\": ${e.message}" + e.suppressed.joinToString("") { "; no outro acesso: ${it.message}" } else "\"${t.title}\" não abriu: $e"
-                    if (why != Refusal.AGE && why != Refusal.BLOCKED && text != said) { said = text; library.log.add(text) }
+                    val text = if (why == null) "\"${t.title}\" não abriu: $e"
+                    else "Resposta do YouTube para \"${t.title}\" (${t.id}): ${e.message}" + e.suppressed.joinToString("") { "; no outro acesso: ${it.message}" }
+                    if (text != said) { said = text; library.log.add(text) }
                     when (why) {
                         // O gate segura a próxima tentativa; a música continua no deck.
                         Refusal.LIMIT -> { library.gate.awaitOpen(); restartWait(); continue }

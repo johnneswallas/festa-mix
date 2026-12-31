@@ -147,7 +147,7 @@ private fun Songs(engine: MixEngine, s: MineState, list: String?, wide: Boolean)
     val away = if (list != null) "Remover" else if (s.view == UNPLAYED) "Tirar" else "Apagar"
     // No celular sobra pouca altura: o cabeçalho rola junto com a lista.
     val head = @Composable {
-        OutlinedTextField(s.filter, { s.filter = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Procurar") })
+        OutlinedTextField(s.filter, { s.filter = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Procurar") }, trailingIcon = { if (s.filter.isNotEmpty()) ClearText { s.filter = "" } })
         val total = size(all)
         Text(
             if (s.picking) "${picked.size} de ${shown.size} marcadas" + size(picked).let { if (it > 0) " · ${mb(it)}" else "" } else songs(shown.size) + if (total > 0) " · ${mb(total)}" else "",

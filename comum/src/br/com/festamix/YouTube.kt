@@ -41,6 +41,8 @@ class Album(val link: Link, val title: String, val author: String, val count: Lo
 
 /** [gain] nivela o volume entre músicas, a partir do volume que o próprio YouTube informa. */
 class Source(val url: String, val hls: Boolean, val gain: Float = 1f) {
+    /** A publicação que tocou no lugar da pedida, que o YouTube não libera. */
+    @Volatile var instead: Track? = null
     /** Recebe cada arquivo que o tocador baixar, para guardar no cache. */
     @Volatile var sink: Sink? = null
 }
@@ -176,6 +178,34 @@ object YouTube {
     fun resolve(id: String): Source {
         asked++
         return resolver(id)
+    }
+
+    /**
+     * A mesma música pode ter várias publicações, e playlists antigas guardam algumas que o YouTube não libera mais.
+     * Nesse caso, toca a mesma gravação por outra publicação. Bloqueio de idade não entra aqui.
+     */
+    fun resolve(t: Track): Source = try { resolve(t.id) } catch (e: Exception) {
+        if (refusal(e) != Refusal.BLOCKED) throw e
+        for (o in finder("${t.title} ${t.artist.removeSuffix(" - Topic")}").filter { same(t, it) }.take(2)) try {
+            return resolve(o.id).also { it.instead = o }
+        } catch (e2: Exception) { if (e2 is IOException || refusal(e2) == Refusal.LIMIT) throw e2 }
+        throw e
+    }
+
+    /** Os testes trocam por respostas simuladas. */
+    internal var finder: (String) -> List<Track> = ::findSongs
+    internal fun findSongs(query: String) = search(query, true)
+
+    private val filler = setOf("oficial", "official", "video", "videoclipe", "clipe", "audio", "music", "lyric", "lyrics", "letra", "hd", "4k", "feat", "ft", "part", "e", "and", "topic", "vevo")
+    private fun words(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+        .split(Regex("[^\\p{L}\\p{N}]+")).filterTo(HashSet()) { it.isNotEmpty() && it !in filler }
+
+    /** Mesma gravação: nenhuma palavra do nome sobra de um lado só ("ao vivo", "remix"), artista em comum e a mesma duração. */
+    internal fun same(a: Track, b: Track): Boolean {
+        val nameA = words(a.title); val nameB = words(b.title)
+        val allA = nameA + words(a.artist)
+        return a.id != b.id && a.seconds > 0 && kotlin.math.abs(a.seconds - b.seconds) <= 3 && nameB.isNotEmpty() &&
+            allA.containsAll(nameB) && (nameB + words(b.artist)).containsAll(nameA) && words(b.artist).any { it.length > 2 && it in allA }
     }
 
     /** Quantas vezes o app pediu uma música ao YouTube desde que abriu. */
