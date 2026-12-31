@@ -28,7 +28,7 @@ abstract class Simulado {
     private var last: MixEngine? = null
 
     /** Para entender uma falha que só acontece no GitHub. */
-    private fun state() = last?.let { e -> ui {
+    protected fun state() = last?.let { e -> ui {
         e.decks.joinToString("") { d -> " [${if (d === e.current) "atual" else "outro"} ${d.track?.id} ${d.status} tocando=${d.started} pronto=${d.canPlay} pos=${d.position} espera=${d.waited}]" } +
             " fila=${e.queue.map { it.id }} pedidos=$hits log=${e.log.lines.takeLast(12)}"
     } }.orEmpty()
@@ -40,7 +40,7 @@ abstract class Simulado {
         val head = byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, (0x80 or (n shr 11)).toByte(), (n shr 3).toByte(), (((n and 7) shl 5) or 0x1F).toByte(), 0xFC.toByte())
         ByteArray(215 * n) { val i = it % n; if (i < 7) head[i] else body[i - 7] }
     }
-    init { YouTube.finder = { emptyList() }; YouTube.marker = { _, _ -> emptyList() } }
+    init { YouTube.finder = { emptyList() }; YouTube.marker = { _, _ -> emptyList() }; YouTube.recommender = { emptyList() } }
     @Volatile protected var net = Net("wifi", false)
     /** Demora de cada arquivo. */
     @Volatile protected var slow = 0L
@@ -64,7 +64,7 @@ abstract class Simulado {
     protected fun engine(waits: List<Long>? = null, limit: Int? = null, calm: Long = 20) = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true, output = { fakeLine() }), { net }), waits, limit, calm) }.also { last = it }
     protected fun MixEngine.quit() = ui { pause(); clearQueue(); decks.forEach { it.clear() } }
 
-    @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask; YouTube.finder = YouTube::findSongs; YouTube.marker = YouTube::askSegments }
+    @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask; YouTube.finder = YouTube::findSongs; YouTube.marker = YouTube::askSegments; YouTube.recommender = YouTube::askRecommended }
 }
 
 /** Placa de som de mentira, que anda no tempo real: o servidor do GitHub não tem nenhuma. */

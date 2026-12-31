@@ -1,3 +1,4 @@
 - A música que vai tocar agora sempre carrega antes da próxima, e uma consulta lenta não a segura mais.
+- Música com defeito no fim da fila não deixa mais o app tentando para sempre em silêncio.
 - Música de playlist com publicação bloqueada: o app toca a mesma gravação por outra publicação.
 - Botão ✕ para limpar as barras de pesquisa.

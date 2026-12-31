@@ -171,10 +171,20 @@ class ListasTest : Simulado() {
         ui { e.store.fade(1f); e.store.endless(true); e.addAll(listOf(good[0], bad) + good.drop(1)); e.play() }
         waitFor("volta 3 à frente", 12) { e.queue.indexOfFirst { it.id == bad.id } in 1..3 && e.next.track?.id != bad.id }
         val end = System.nanoTime() + 60_000_000_000
-        while (ui { e.unplayed.isEmpty() }) { assertTrue("travou", System.nanoTime() < end); ui { if (e.next.canPlay) e.mixNow() }; Thread.sleep(300) }
+        while (ui { e.unplayed.isEmpty() }) { if (System.nanoTime() >= end) fail("travou" + state()); ui { if (e.next.canPlay) e.mixNow() }; Thread.sleep(300) }
         assertTrue(ui { e.party().none { it.id == bad.id } }); println("LISTAS ${ui { e.message }}"); e.log.lines.forEach { println("LISTAS log $it") }
         ui { e.store.endless(false); e.clearQueue(); e.retry(listOf(bad.id)) }
         assertTrue(ui { e.unplayed.isEmpty() && e.party().any { it.id == bad.id } }); e.quit()
+    }
+
+    /** Só sobrou a ruim e a que tocava acabou: ela sai, em vez de o app tentar para sempre em silêncio. */
+    @Test fun ruimNoFimDaFilaNaoPrendeOApp() {
+        val good = track("boa"); val bad = track("ruim")
+        YouTube.resolver = { if (it == bad.id) error("quebrou") else source(it) }
+        val e = engine(); ui { e.addAll(listOf(good, bad)); e.play() }
+        waitFor("boa toca", 10) { e.current.started }; ui { e.current.seek(38_000) }
+        waitFor("a ruim sai", 45) { e.unplayed.any { it.id == bad.id } }
+        waitFor("fila vazia", 5) { e.party().isEmpty() }; e.quit()
     }
 
     /** Uma pane geral não pode jogar a fila inteira fora. */

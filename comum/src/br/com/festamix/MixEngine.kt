@@ -182,6 +182,9 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         return true
     }
 
+    /** Não há mais nada para tocar além desta; a atual que já acabou não conta. */
+    private fun alone(t: Track) = party().all { it.id == t.id || (current.ended && it.uid == current.track?.uid) }
+
     private fun behind(d: Deck) = d !== current && current.searching
 
     /** O YouTube não libera esta música: avisa, tira da fila e segue. */
@@ -485,7 +488,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private fun onFailed(deck: Deck, t: Track, reason: String) {
         refused++
         val before = failed[t.id]
-        val count = if (before == null) 1 else if (loaded > before.second || party().all { it.id == t.id }) before.first + 1 else before.first
+        val count = if (before == null) 1 else if (loaded > before.second || alone(t)) before.first + 1 else before.first
         log.add("\"${t.title}\" não tocou ($count): $reason")
         deck.clear()
         if (count >= FAILURES) {

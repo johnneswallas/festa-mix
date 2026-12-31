@@ -140,6 +140,8 @@ class Deck(
         asking = false
         drop()
         status = DeckStatus.LOADING
+        // Já aqui: uma música do aparelho pode ficar pronta antes da próxima atualização da posição.
+        preparing = true
         searching = true
         job = scope.launch {
             delay(wait)
