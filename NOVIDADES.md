@@ -1,7 +1,3 @@
-- Nova aba Minhas músicas: veja as baixadas, o cache e as músicas de cada playlist. Apague ou remova uma, ou selecione várias. Remover da playlist também apaga do aparelho.
-- Trocou de rede, o app tenta na hora. Se o YouTube limitar a rede, ele tenta de novo sozinho.
-- Downloads: 2 músicas ao mesmo tempo com a festa tocando e 4 com ela parada. Continuam com a tela apagada e ao reabrir o app. Nos dados móveis, o app pergunta antes.
-- Música que falha 3 vezes sai da fila e vai para a lista Não tocaram.
-- Playlist do YouTube entra completa, sem o limite de 500.
-- Limpar a fila pede confirmação e dá para desfazer.
-- Cache de até 1.000 músicas. Em Ajustes, um Log para copiar se algo falhar.
+- Internet que cai e volta: a música que estava esperando ganha tempo para carregar, em vez de ser dada como demorada na hora.
+- Sem internet, o app espera a rede voltar em vez de insistir a cada 2 segundos.
+- O Log mostra o motivo da espera: YouTube, falta de internet ou demora.

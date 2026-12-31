@@ -65,6 +65,18 @@ class Deck(
     val limited get() = asking && library.gate.closed
     private var asking by mutableStateOf(false)
 
+    /** A espera de antes foi culpa da rede antiga, ou do bloqueio: a música ganha o tempo inteiro para carregar. */
+    fun restartWait() { since = if (preparing) now() else 0; noNet = false }
+
+    /** Sem rede nenhuma não adianta pedir. Tenta mesmo assim de vez em quando, caso o aparelho informe errado. */
+    private suspend fun awaitNet() {
+        val until = now() + 15_000
+        while (!online() && now() < until) { noNet = true; delay(200) }
+    }
+
+    private suspend fun findSegments(id: String) =
+        withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(id, Store.CATEGORIES) }.getOrNull() } }
+
     // Guarda no cache o que for baixado para tocar.
     private var recording: Recording? = null
     private var found: List<Segment>? = null
@@ -119,22 +131,30 @@ class Deck(
             // Guardada no aparelho: nem usa a internet. Se o arquivo falhou antes, vai pelo YouTube.
             val copy = if (failures == 0) withContext(Dispatchers.IO) { library.open(t.id) } else null
             if (failures > 0) { library.cache.remove(setOf(t.id)); library.memory.forget(t.id) }
+            if (copy == null) awaitNet()
             // Sem a marcação do SponsorBlock a música toca normalmente, só não pula nada.
-            val segs = async { copy?.segments ?: withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(t.id, Store.CATEGORIES) }.getOrNull() } } }
+            val segs = async { copy?.segments ?: findSegments(t.id) }
             var source: Source? = copy?.source ?: library.memory.address(t.id)
+            var said = ""
             while (source == null) {
                 try {
+                    awaitNet()
                     asking = true
                     source = library.gate.pass { withContext(Dispatchers.IO) { YouTube.resolve(t.id) } }
                     library.memory.remember(t.id, source)
+                    // O YouTube respondeu: o áudio tem o tempo inteiro para chegar.
+                    restartWait()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    when (val why = YouTube.refusal(e)) {
+                    val why = YouTube.refusal(e)
+                    val text = if (why == Refusal.LIMIT) "Resposta do YouTube para \"${t.title}\": ${e.message}" else "\"${t.title}\" não abriu: $e"
+                    if (why != Refusal.AGE && why != Refusal.BLOCKED && text != said) { said = text; library.log.add(text) }
+                    when (why) {
                         // O gate segura a próxima tentativa; a música continua no deck.
-                        Refusal.LIMIT -> continue
+                        Refusal.LIMIT -> { library.gate.awaitOpen(); restartWait(); continue }
                         Refusal.AGE, Refusal.BLOCKED -> { onRefused(this@Deck, t, why); return@launch }
-                        null -> library.log.add("\"${t.title}\" não abriu: $e")
+                        null -> {}
                     }
                     // Sem internet, espera voltar em vez de descartar a fila inteira.
                     if (e is IOException) noNet = true
@@ -144,7 +164,8 @@ class Deck(
                 }
             }
             asking = false
-            found = segs.await()
+            // A primeira consulta pode ter sido feita sem internet.
+            found = segs.await() ?: if (said.isNotEmpty()) findSegments(t.id) else null
             segments = MixPlan.merge(found.orEmpty().filter { it.category in cats })
             if (copy == null && source.hls) recording = library.cache.record(source).also { source.sink = it }
             output.load(source, resumeAt ?: 0L)

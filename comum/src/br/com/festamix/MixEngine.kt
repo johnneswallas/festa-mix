@@ -78,6 +78,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
                         gate.reset()
                         noNetUntil = 0
                         withContext(Dispatchers.IO) { YouTube.networkChanged() }
+                        if (now.id != null) decks.forEach { it.restartWait() }
                     }
                 }
                 delay(2_000)
@@ -412,7 +413,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private fun rescue() {
         val d = decks.firstOrNull { it.stuck } ?: return
         val t = d.track ?: return
-        if (System.nanoTime() / 1_000_000 >= noNetUntil) log.add("\"${t.title}\" demorou para carregar; procurando uma do aparelho")
+        if (System.nanoTime() / 1_000_000 >= noNetUntil) log.add("\"${t.title}\" " + (if (d.limited) "espera o YouTube liberar a rede" else if (!online()) "espera a internet voltar" else "demorou para carregar") + if (library.empty) "; nenhuma música no aparelho para tocar no lugar" else "; procurando uma do aparelho")
         noNetUntil = System.nanoTime() / 1_000_000 + 60_000
         if (d === current && next.canPlay) {
             val began = d.started

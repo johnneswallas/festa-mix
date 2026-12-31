@@ -102,6 +102,8 @@ class Gate(private val waits: List<Long> = listOf(60_000, 120_000, 300_000, 600_
     /** Outra rede: o bloqueio era da anterior. */
     fun reset() { step = 0; until = 0; network++ }
 
+    suspend fun awaitOpen() { while (closed) delay(100) }
+
     suspend fun <T> pass(first: Boolean = true, ask: suspend () -> T): T {
         if (first) urgent++
         try {

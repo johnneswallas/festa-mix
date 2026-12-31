@@ -62,6 +62,33 @@ class ListasTest : Simulado() {
         println("LISTAS voltou ${(System.nanoTime() - began) / 1_000_000} ms depois de trocar de rede"); e.quit()
     }
 
+    /** Sem internet não insiste à toa; quando ela volta, a música tem tempo para carregar. */
+    @Test fun redeQueVoltaDaTempoParaCarregar() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        YouTube.resolver = { asked.incrementAndGet(); if (net.id == null) throw java.net.UnknownHostException("www.youtube.com") else { Thread.sleep(3_000); source(it) } }
+        val e = engine(); val saved = track("salva"); val x = track("x")
+        ui { e.offline.download(listOf(saved)) }; waitFor("baixar", 15) { e.offline.has(saved.id) }
+        // A do aparelho não está na fila: só entraria no lugar se x fosse dada como demorada.
+        net = Net(null, false); waitFor("cai", 5) { e.log.lines.any { "Sem internet" in it } }
+        val before = asked.get(); ui { e.add(x); e.play() }; Thread.sleep(12_500)
+        assertTrue("insistiu ${asked.get() - before} vezes", asked.get() - before <= 1)
+        ui { e.log.lines.clear() }
+        net = Net("wifi", false); waitFor("toca", 12) { e.current.started }
+        e.log.lines.forEach { println("LISTAS log $it") }
+        assertEquals(x.id, ui { e.current.track?.id }); assertTrue(e.log.lines.none { "demorou" in it }); e.quit()
+    }
+
+    /** Uma falha rápida de rede não encurta o tempo da música que ainda está chegando, e o bloqueio também não conta. */
+    @Test fun esperaDoBloqueioNaoContaComoDemora() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        YouTube.resolver = { if (asked.incrementAndGet() == 1) throw Refused("Sign in to confirm you’re not a bot") else { slow = 1_500; source(it) } }
+        val e = engine(waits = listOf(47_000)); ui { e.add(track("x")); e.play() }
+        waitFor("bloqueio", 5) { e.gate.closed }; waitFor("reabre", 55) { !e.gate.closed }
+        waitFor("toca", 20) { e.current.started }
+        e.log.lines.forEach { println("LISTAS log $it") }
+        assertTrue(e.log.lines.none { "demorou" in it }); assertTrue(e.log.lines.any { "Resposta do YouTube" in it }); e.quit()
+    }
+
     @Test fun aFestaPassaNaFrenteDoDownload() {
         val order = java.util.Collections.synchronizedList(ArrayList<String>())
         YouTube.resolver = { order += it; Thread.sleep(150); source(it) }
