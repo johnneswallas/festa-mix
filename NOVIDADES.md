@@ -1,3 +1,4 @@
+- Celular: com a tela apagada, o aparelho não dorme mais enquanto a próxima música está carregando.
 - Internet que cai e volta: a música que estava esperando ganha tempo para carregar, em vez de ser dada como demorada na hora.
 - Sem internet, o app espera a rede voltar em vez de insistir a cada 2 segundos.
-- O Log mostra o motivo da espera: YouTube, falta de internet ou demora.
+- O Log mostra o motivo da espera: YouTube, falta de internet, demora ou internet cortada pelo Android.

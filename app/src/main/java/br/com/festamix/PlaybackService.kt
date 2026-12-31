@@ -13,6 +13,7 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ class PlaybackService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val engine get() = (application as App).engine
     private lateinit var session: MediaSession
+    private lateinit var awake: PowerManager.WakeLock
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -41,6 +43,9 @@ class PlaybackService : Service() {
             isActive = true
         }
         show()
+        awake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "festamix:tocar").apply { setReferenceCounted(false) }
+        // O tocador só segura o aparelho acordado com áudio em mãos; esperando a música carregar, ele dormiria.
+        scope.launch { snapshotFlow { engine.playing && engine.current.track != null }.collect { if (it) awake.acquire() else awake.release() } }
         scope.launch {
             snapshotFlow { Triple(engine.playing, engine.current.track, engine.current.status) }.collect { show() }
         }
@@ -60,6 +65,7 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        awake.release()
         session.release()
         super.onDestroy()
     }

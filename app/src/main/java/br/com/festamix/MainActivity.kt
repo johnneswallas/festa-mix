@@ -25,8 +25,8 @@ class MainActivity : ComponentActivity() {
         setContent { FestaApp((application as App).engine, WindowInsets.isImeVisible) }
     }
 
-    override fun onStart() { super.onStart(); (application as App).engine.wake() }
+    override fun onStart() { super.onStart(); (application as App).engine.run { log.add("App na tela"); wake() } }
 
     /** Daqui em diante o Android pode encerrar o app sem avisar. */
-    override fun onStop() { (application as App).engine.flush(); super.onStop() }
+    override fun onStop() { (application as App).engine.run { log.add("App fora da tela, " + if (playing) "tocando" else "sem tocar"); flush() }; super.onStop() }
 }

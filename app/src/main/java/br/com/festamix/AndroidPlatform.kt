@@ -9,6 +9,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.DynamicsProcessing
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -124,7 +125,14 @@ class AndroidPlatform(private val app: Context, private val engine: () -> MixEng
 
     override fun read(key: String): String? = prefs.getString(key, null)
     override fun write(key: String, value: String) = prefs.edit().putString(key, value).apply()
-    override fun network() = network.activeNetwork.let { Net(it?.toString(), it != null && network.isActiveNetworkMetered) }
+    override fun network(): Net {
+        val now = network.activeNetwork
+        return Net(now?.toString(), now != null && network.isActiveNetworkMetered, now == null && othersOnline())
+    }
+
+    /** O Android esconde a rede de um app cortado, mas ainda a mostra na lista geral. */
+    @Suppress("DEPRECATION")
+    private fun othersOnline() = network.allNetworks.any { network.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true }
 
     override fun downloading(on: Boolean) {
         // Para desligar, o próprio serviço cuida: pará-lo daqui antes de ele abrir derruba o app.

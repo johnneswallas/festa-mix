@@ -74,7 +74,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
                     val old = net
                     net = now
                     if (old != null && old.id != now.id) {
-                        log.add(if (now.id == null) "Sem internet" else "Rede mudou" + if (now.metered) " (dados móveis)" else "")
+                        log.add(if (now.id == null) (if (now.blocked) "O Android cortou a internet do app" else "Sem internet") else "Rede mudou" + if (now.metered) " (dados móveis)" else "")
                         gate.reset()
                         noNetUntil = 0
                         withContext(Dispatchers.IO) { YouTube.networkChanged() }
