@@ -1,3 +1,3 @@
+- A música que vai tocar agora sempre carrega antes da próxima, e uma consulta lenta não a segura mais.
 - Música de playlist com publicação bloqueada: o app toca a mesma gravação por outra publicação.
 - Botão ✕ para limpar as barras de pesquisa.
-- 1 pedido ao YouTube por música, em vez de 5: menos chance de ser confundido com robô.

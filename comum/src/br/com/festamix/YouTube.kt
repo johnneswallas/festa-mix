@@ -342,7 +342,12 @@ object YouTube {
      * Trechos marcados pela comunidade do SponsorBlock. Só os 4 primeiros caracteres do hash
      * do vídeo são enviados, então o serviço não sabe exatamente o que está tocando.
      */
-    fun segments(id: String, categories: List<String>): List<Segment> {
+    fun segments(id: String, categories: List<String>): List<Segment> = marker(id, categories)
+
+    /** Os testes trocam por respostas simuladas. */
+    internal var marker: (String, List<String>) -> List<Segment> = ::askSegments
+
+    internal fun askSegments(id: String, categories: List<String>): List<Segment> {
         if (categories.isEmpty()) return emptyList()
         val hash = MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }
         val query = categories.joinToString("&") { "category=$it" }

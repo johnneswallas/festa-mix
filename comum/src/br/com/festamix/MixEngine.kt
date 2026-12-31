@@ -41,7 +41,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
     private val library = Library(offline, cache, memory, gate, log)
     val othersPause get() = platform.othersPause
     val queue = mutableStateListOf<Track>()
-    val decks = List(2) { Deck(platform, scope, store::categories, ::online, library, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed, ::onRefused) }
+    val decks = List(2) { Deck(platform, scope, store::categories, ::online, library, { (store.startCut * 1000).toLong() to (store.endCut * 1000).toLong() }, ::onFailed, ::onRefused, ::behind) }
 
     var active by mutableIntStateOf(0)
         private set
@@ -56,7 +56,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         private set
     var message by mutableStateOf<String?>(null)
 
-    val current get() = decks[active]
+    val current: Deck get() = decks[active]
     val next get() = decks[1 - active]
 
     private var mixMs = 8_000L
@@ -181,6 +181,8 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         explain(t, why)
         return true
     }
+
+    private fun behind(d: Deck) = d !== current && current.searching
 
     /** O YouTube não libera esta música: avisa, tira da fila e segue. */
     private fun onRefused(deck: Deck, t: Track, why: Refusal) {

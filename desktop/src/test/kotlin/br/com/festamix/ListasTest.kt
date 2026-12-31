@@ -111,6 +111,29 @@ class ListasTest : Simulado() {
         assertTrue(ui { e.party().any { it.id == x.id } }); e.quit()
     }
 
+    /** As consultas são uma por vez, e a da atual vem antes da próxima mesmo quando demora mais para começar. */
+    @Test fun aAtualConsultaAntesDaProxima() {
+        val order = java.util.Collections.synchronizedList(ArrayList<String>())
+        YouTube.resolver = { order += it; Thread.sleep(150); source(it) }
+        val e = engine()
+        repeat(12) { n ->
+            order.clear(); val x = track("x$n"); val y = track("y$n")
+            ui { e.addAll(listOf(x, y)); e.play() }
+            waitFor("as duas consultadas", 10) { order.size == 2 }
+            assertEquals(listOf(x.id, y.id), order.toList()); e.quit()
+        }
+    }
+
+    /** O SponsorBlock fora do ar não pode atrasar a festa nem trocar a música. */
+    @Test fun marcacaoLentaNaoSeguraAMusica() {
+        val x = track("x"); val saved = track("salva")
+        YouTube.resolver = { source(it) }
+        val e = engine(); ui { e.offline.download(listOf(saved)) }; waitFor("baixar", 10) { e.offline.has(saved.id) }
+        YouTube.marker = { _, _ -> Thread.sleep(20_000); emptyList() }
+        ui { e.addAll(listOf(x, saved)); e.play() }
+        waitFor("x toca", 7) { e.current.track?.id == x.id && e.current.started }; e.quit()
+    }
+
     /** A atual para no meio e a próxima não chega: entra a do aparelho. */
     @Test fun atualEProximaTravadas() {
         val x = track("x"); val y = track("y"); val saved = track("salva")

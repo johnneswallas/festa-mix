@@ -30,6 +30,8 @@ class Deck(
     private val cuts: () -> Pair<Long, Long>,
     private val onFailed: (Deck, Track, String) -> Unit,
     private val onRefused: (Deck, Track, Refusal) -> Unit,
+    /** Outra música, que toca antes desta, ainda não teve a resposta do YouTube. */
+    private val behind: (Deck) -> Boolean,
 ) {
     var track by mutableStateOf<Track?>(null)
         private set
@@ -71,6 +73,10 @@ class Deck(
     val limited get() = asking && library.gate.closed
     private var asking by mutableStateOf(false)
 
+    /** Ainda na primeira tentativa de conseguir o endereço da música. */
+    var searching = false
+        private set
+
     /** A espera de antes foi culpa da rede antiga, ou do bloqueio: a música ganha o tempo inteiro para carregar. */
     fun restartWait() { since = if (preparing) now() else 0; noNet = false }
 
@@ -80,8 +86,11 @@ class Deck(
         while (!online() && now() < until) { noNet = true; delay(200) }
     }
 
-    private suspend fun findSegments(id: String) =
-        withTimeoutOrNull(8_000) { withContext(Dispatchers.IO) { runCatching { YouTube.segments(id, Store.CATEGORIES) }.getOrNull() } }
+    /** Fora do job da música: uma consulta presa na rede não se cancela, e esperar por ela atrasaria a festa. */
+    private suspend fun findSegments(id: String): List<Segment>? {
+        val answer = scope.async(Dispatchers.IO) { runCatching { YouTube.segments(id, Store.CATEGORIES) }.getOrNull() }
+        return withTimeoutOrNull(4_000) { answer.await() }
+    }
 
     // Guarda no cache o que for baixado para tocar.
     private var recording: Recording? = null
@@ -131,6 +140,7 @@ class Deck(
         asking = false
         drop()
         status = DeckStatus.LOADING
+        searching = true
         job = scope.launch {
             delay(wait)
             val cats = categories()
@@ -145,6 +155,8 @@ class Deck(
             while (source == null) {
                 try {
                     awaitNet()
+                    // As consultas são uma por vez: a próxima não pode ocupar o lugar da que toca agora.
+                    while (behind(this@Deck)) delay(50)
                     asking = true
                     source = library.gate.pass { runInterruptible(Dispatchers.IO) { YouTube.resolve(t) } }
                     library.memory.remember(t.id, source)
@@ -157,6 +169,7 @@ class Deck(
                     // A música saiu do deck durante a consulta: o erro não vale para a que entrou.
                     currentCoroutineContext().ensureActive()
                     val why = YouTube.refusal(e)
+                    if (why != Refusal.LIMIT) searching = false
                     val text = if (why == null) "\"${t.title}\" não abriu: $e"
                     else "Resposta do YouTube para \"${t.title}\" (${t.id}): ${e.message}" + e.suppressed.joinToString("") { "; no outro acesso: ${it.message}" }
                     if (text != said) { said = text; library.log.add(text) }
@@ -174,6 +187,7 @@ class Deck(
                 }
             }
             asking = false
+            searching = false
             // A primeira consulta pode ter sido feita sem internet.
             found = segs.await() ?: if (said.isNotEmpty()) findSegments(t.id) else null
             segments = MixPlan.merge(found.orEmpty().filter { it.category in cats })
@@ -230,6 +244,7 @@ class Deck(
     fun clear() {
         job?.cancel()
         asking = false
+        searching = false
         drop()
         found = null
         track = null

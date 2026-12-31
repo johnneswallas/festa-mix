@@ -31,13 +31,13 @@ class CacheTest : Simulado() {
         e.quit(); Thread.sleep(300)
         assertFalse(ui { e.cache.has(b.id) })
         val again = engine(); val asked = YouTube.asked
-        waitFor("cache lido", 5) { again.cache.has(a.id) }
+        waitFor("cache e fila lidos", 5) { again.cache.has(a.id) && again.party().any { it.id == b.id } }
         // A fila salva traz b de volta; tira para medir só a música do cache.
         again.quit(); Thread.sleep(1_000); val used = files.get()
         assertTrue(ui { again.cache.bytes } > 20_000)
         ui { again.add(a); again.play() }
         waitFor("a de novo", 10) { again.current.started && again.current.position > 500 }
-        assertEquals("nenhuma consulta", asked, YouTube.asked); assertEquals("nenhum download", used, files.get())
+        assertEquals("nenhuma consulta", asked, YouTube.asked); assertEquals("nenhum download: $hits", used, files.get())
         ui { again.add(b) }; waitFor("b pelo endereço guardado", 15) { again.next.canPlay }
         assertEquals(asked, YouTube.asked)
         // Baixar para offline o que está no cache é só copiar.

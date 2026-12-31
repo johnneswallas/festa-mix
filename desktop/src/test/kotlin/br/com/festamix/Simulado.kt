@@ -22,8 +22,16 @@ abstract class Simulado {
 
     protected fun waitFor(what: String, seconds: Int, check: () -> Boolean) {
         val limit = System.nanoTime() + seconds * 1_000_000_000L
-        while (!ui(check)) { assertTrue("Demorou demais: $what", System.nanoTime() < limit); Thread.sleep(30) }
+        while (!ui(check)) { if (System.nanoTime() >= limit) fail("Demorou demais: $what" + state()); Thread.sleep(30) }
     }
+
+    private var last: MixEngine? = null
+
+    /** Para entender uma falha que só acontece no GitHub. */
+    private fun state() = last?.let { e -> ui {
+        e.decks.joinToString("") { d -> " [${if (d === e.current) "atual" else "outro"} ${d.track?.id} ${d.status} tocando=${d.started} pronto=${d.canPlay} pos=${d.position} espera=${d.waited}]" } +
+            " fila=${e.queue.map { it.id }} pedidos=$hits log=${e.log.lines.takeLast(12)}"
+    } }.orEmpty()
 
     /** Quadro AAC mudo, estéreo, 44,1 kHz. */
     protected val part = run {
@@ -32,7 +40,7 @@ abstract class Simulado {
         val head = byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, (0x80 or (n shr 11)).toByte(), (n shr 3).toByte(), (((n and 7) shl 5) or 0x1F).toByte(), 0xFC.toByte())
         ByteArray(215 * n) { val i = it % n; if (i < 7) head[i] else body[i - 7] }
     }
-    init { YouTube.finder = { emptyList() } }
+    init { YouTube.finder = { emptyList() }; YouTube.marker = { _, _ -> emptyList() } }
     @Volatile protected var net = Net("wifi", false)
     /** Demora de cada arquivo. */
     @Volatile protected var slow = 0L
@@ -53,10 +61,10 @@ abstract class Simulado {
 
     protected fun source(id: String) = Source("http://127.0.0.1:${server.address.port}/expire/${System.currentTimeMillis() / 1000 + 21_600}/$id/lista.m3u8", true, 0.5f)
     protected fun track(id: String) = Track(id.padEnd(11, '_'), "Musica $id", "Teste", 40, null)
-    protected fun engine(waits: List<Long>? = null, limit: Int? = null, calm: Long = 20) = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true, output = { fakeLine() }), { net }), waits, limit, calm) }
+    protected fun engine(waits: List<Long>? = null, limit: Int? = null, calm: Long = 20) = ui { MixEngine(PcPlatform(dir, PcMixer(mute = true, output = { fakeLine() }), { net }), waits, limit, calm) }.also { last = it }
     protected fun MixEngine.quit() = ui { pause(); clearQueue(); decks.forEach { it.clear() } }
 
-    @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask; YouTube.finder = YouTube::findSongs }
+    @After fun close() { server.stop(0); YouTube.resolver = YouTube::ask; YouTube.finder = YouTube::findSongs; YouTube.marker = YouTube::askSegments }
 }
 
 /** Placa de som de mentira, que anda no tempo real: o servidor do GitHub não tem nenhuma. */
