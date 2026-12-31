@@ -96,7 +96,12 @@ object YouTube {
     fun suggestions(text: String): List<String> = ServiceList.YouTube.suggestionExtractor.suggestionList(text)
 
     /** Recomendadas a partir de uma música: a "mix" que o YouTube monta para ela ou, na falta, os vídeos relacionados. */
-    fun recommended(id: String): List<Track> {
+    fun recommended(id: String): List<Track> = recommender(id)
+
+    /** Os testes trocam por respostas simuladas. */
+    internal var recommender: (String) -> List<Track> = ::askRecommended
+
+    internal fun askRecommended(id: String): List<Track> {
         val out = mutableListOf<Track>()
         try { playlist(Link(id, "RD$id")) { out += it } } catch (e: Exception) { if (e is IOException) throw e }
         if (out.count { it.id != id } < 5) out += tracks(StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$id").relatedItems.filterIsInstance<StreamInfoItem>())

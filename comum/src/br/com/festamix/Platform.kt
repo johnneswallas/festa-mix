@@ -2,8 +2,8 @@ package br.com.festamix
 
 import java.io.File
 
-/** [id] muda quando a rede muda e é nulo sem internet; [metered] é dados móveis ou rede marcada como limitada; [blocked]: o aparelho tem internet, mas o sistema a cortou deste app. */
-data class Net(val id: String?, val metered: Boolean, val blocked: Boolean = false)
+/** [id] muda quando a rede muda e é nulo sem internet; [metered] é dados móveis ou rede marcada como limitada; [blocked]: o aparelho tem internet, mas o sistema a cortou deste app; [kind]: nome para o Log. */
+data class Net(val id: String?, val metered: Boolean, val blocked: Boolean = false, val kind: String = "")
 
 /** O que muda entre o PC e o Android. */
 interface Platform {

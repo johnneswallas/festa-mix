@@ -58,6 +58,8 @@ class Updater(private val platform: Platform, private val scope: CoroutineScope,
                 progress = 0f
                 val file = withContext(Dispatchers.IO) {
                     val f = File(platform.downloads().apply { mkdirs() }, "festa-mix-${r.version}${platform.installer}")
+                    // Os instaladores antigos só ocupam espaço.
+                    platform.downloads().listFiles().orEmpty().filter { it.name.startsWith("festa-mix-") }.forEach { it.delete() }
                     YouTube.download(r.url, f) { progress = it }
                     if (sha256(f) != r.sha256) { f.delete(); throw IllegalStateException("arquivo") }
                     f

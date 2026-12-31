@@ -290,7 +290,7 @@ private fun DeckCard(engine: MixEngine, index: Int, cover: Dp, modifier: Modifie
             deck.track?.let(engine::cover), null, contentScale = ContentScale.Fit,
             modifier = Modifier.padding(vertical = 6.dp).fillMaxWidth().height(cover).clip(RoundedCornerShape(8.dp)).background(Color(0xFF15121C)),
         )
-        Fit(deck.track?.title ?: "Adicione uma música", Modifier.fillMaxWidth().height(40.dp), MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 1.2.em), lines = 3)
+        Fit(deck.track?.title.orEmpty(), Modifier.fillMaxWidth().height(40.dp), MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 1.2.em), lines = 3)
         Box {
             Adjust(
                 drag ?: if (deck.duration > 0) (deck.shown.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f,
@@ -337,7 +337,7 @@ private class SearchState {
     var undo by mutableStateOf<Set<Long>>(emptySet())
     fun clear() { results = emptyList(); albums = emptyList() }
     var busy by mutableStateOf(false)
-    var note by mutableStateOf("Busque uma música, artista ou estilo.")
+    var note by mutableStateOf("")
     var ask by mutableStateOf<Link?>(null)
     var job: Job? = null
 }
@@ -345,7 +345,8 @@ private class SearchState {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Boolean, query: String, onQuery: (String) -> Unit, kind: Int, onKind: (Int) -> Unit) {
-    val scope = rememberCoroutineScope()
+    // Trocar de aba não pode parar uma playlist que ainda está entrando na fila.
+    val scope = engine.scope
     val focus = LocalFocusManager.current
     fun addPlaylist(link: Link) {
         s.ask = null
@@ -432,7 +433,7 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
     }
     s.ask?.let { link ->
         AlertDialog(
-            { s.ask = null }, title = { Text("Esse link tem uma playlist") }, text = { Text("O que você quer adicionar?") },
+            { s.ask = null }, title = { Text("Esse link tem uma playlist") },
             confirmButton = { TextButton({ addPlaylist(link) }) { Text("Playlist inteira") } },
             dismissButton = { TextButton({ openVideo(link.video!!) }) { Text("Só a música") } },
         )
@@ -460,7 +461,7 @@ private fun SearchTab(engine: MixEngine, s: SearchState, keys: KeyNav?, wide: Bo
             if (s.undo.isNotEmpty()) TextButton({ s.job?.cancel(); engine.undo(s.undo); s.undo = emptySet(); s.adding = "" }) { Text("Desfazer") }
         }
         if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (s.results.isEmpty() && s.albums.isEmpty() && s.adding.isEmpty() && !s.busy) Text(s.note, Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (s.results.isEmpty() && s.albums.isEmpty() && s.adding.isEmpty() && !s.busy && s.note.isNotEmpty()) Text(s.note, Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             items(s.albums, key = { it.link.list!! }) { a ->
                 MediaRow(a.thumb, a.title, listOfNotNull(songs(a.count.toInt()).takeIf { a.count > 0 }, a.author.ifEmpty { null }).joinToString(" · "), wide) {
@@ -580,16 +581,18 @@ private fun QueueTab(engine: MixEngine, wide: Boolean, mouse: Boolean) {
             val grip = Modifier.pointerInput(t.uid) {
                 detectDragGestures({ drag.dy = 0f; drag.uid = t.uid }, drag::end, drag::end) { c, d -> c.consume(); drag.by(d.y) }
             }
+            // A fila anda sozinha: no clique, procura onde a música está agora.
+            fun at() = engine.queue.indexOfFirst { it.uid == t.uid }
             // Com o mouse, arrasta pela linha toda; no toque, só pela alça, para a lista poder rolar.
             TrackRow(
                 engine, t, wide, (if (held) Modifier.zIndex(1f).graphicsLayer { translationY = drag.dy }.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant) else Modifier).then(if (mouse) grip else Modifier), i + 1,
             ) {
                 if (wide) {
-                    Small("▲", "Subir ${t.title}", i > 0) { engine.move(i, -1) }
-                    Small("▼", "Descer ${t.title}", i < engine.queue.lastIndex) { engine.move(i, 1) }
+                    Small("▲", "Subir ${t.title}", i > 0) { engine.move(at(), -1) }
+                    Small("▼", "Descer ${t.title}", i < engine.queue.lastIndex) { engine.move(at(), 1) }
                 }
-                TextButton({ engine.promote(i) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Próxima", style = MaterialTheme.typography.labelMedium) }
-                Small("✕", "Remover ${t.title}") { engine.removeAt(i) }
+                TextButton({ engine.promote(at()) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Próxima", style = MaterialTheme.typography.labelMedium) }
+                Small("✕", "Remover ${t.title}") { engine.removeAt(at()) }
                 Text("≡", (if (mouse) Modifier else grip).padding(horizontal = 8.dp, vertical = 6.dp).semantics { contentDescription = "Arrastar ${t.title}" }, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -729,6 +732,30 @@ private fun SettingsTab(engine: MixEngine) = Column(Modifier.verticalScroll(reme
     LogBox(engine)
     HorizontalDivider()
     UpdateBox(engine)
+    HorizontalDivider()
+    HelpBox(engine)
+}
+
+@Composable
+private fun HelpBox(engine: MixEngine) = Column {
+    var open by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Ajuda", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        TextButton({ open = !open }) { Text(if (open) "Fechar" else "Ver") }
+    }
+    if (open) listOfNotNull(
+        "Baixadas" to "Você escolhe. Tocam sem internet e só saem se você apagar.",
+        "Cache" to "O que já tocou até o fim fica guardado e toca de novo sem internet. Guarda até 1.000 músicas; as que não tocam há mais tempo saem sozinhas.",
+        "Sem fim" to "Quando a fila está acabando, entram músicas parecidas.",
+        "Bolinhas na barra" to "Onde a música começa e termina. Amarela: marcada pela comunidade. Branca: seu ajuste.",
+        "Não tocaram" to "Falharam 3 vezes. Tente de novo em Minhas músicas.",
+        "Música que não carrega" to "O app tenta de novo sozinho. Enquanto isso, toca as que estão no aparelho.",
+        if (engine.othersPause) "Downloads" to "Continuam com a tela apagada. Nos dados móveis, o app pergunta antes." else null,
+        "Log" to "Deu erro? Copie e envie.",
+    ).forEach { (what, text) ->
+        Text(what, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -741,8 +768,7 @@ private fun UpdateBox(engine: MixEngine) = Column(verticalArrangement = Arrangem
     else {
         Text("Versão ${r.version} disponível", color = DeckB, fontWeight = FontWeight.SemiBold)
         if (r.notes.isNotEmpty()) Text(r.notes, style = MaterialTheme.typography.bodySmall)
-        Button(u::install, enabled = !u.busy && !engine.playing) { Text(if (u.busy) "Baixando ${(u.progress * 100).toInt()}%" else "Atualizar") }
-        if (engine.playing) Text("Pause a música para atualizar.", style = MaterialTheme.typography.bodySmall)
+        Button(u::install, enabled = !u.busy && !engine.playing) { Text(if (u.busy) "Baixando ${(u.progress * 100).toInt()}%" else if (engine.playing) "Pause para atualizar" else "Atualizar") }
     }
     if (u.status.isNotEmpty()) Text(u.status, style = MaterialTheme.typography.bodySmall)
 }

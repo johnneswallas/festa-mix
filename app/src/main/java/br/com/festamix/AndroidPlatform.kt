@@ -127,7 +127,14 @@ class AndroidPlatform(private val app: Context, private val engine: () -> MixEng
     override fun write(key: String, value: String) = prefs.edit().putString(key, value).apply()
     override fun network(): Net {
         val now = network.activeNetwork
-        return Net(now?.toString(), now != null && network.isActiveNetworkMetered, now == null && othersOnline())
+        return Net(now?.toString(), now != null && network.isActiveNetworkMetered, now == null && othersOnline(), network.getNetworkCapabilities(now).let {
+            when {
+                it == null -> ""
+                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "dados móveis"
+                else -> "outra"
+            }
+        })
     }
 
     /** O Android esconde a rede de um app cortado, mas ainda a mostra na lista geral. */

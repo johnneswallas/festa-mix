@@ -50,6 +50,8 @@ class BuscaTest {
         // Playlists é o terceiro botão, à direita de "Vídeos e remixes".
         click(958f, 146f); frames(140); shot("4-playlists")
         click(1190f, 205f)
+        // Sair da aba Buscar logo depois não pode parar a playlist.
+        click(1160f, 24f); shot("4b-outra-aba")
         val limit = System.nanoTime() + 30_000_000_000
         while (ui { e.queue.size } < 5 && System.nanoTime() < limit) frames(4)
         frames(20); shot("5-na-fila")

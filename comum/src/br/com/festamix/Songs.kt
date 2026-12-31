@@ -7,12 +7,14 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 private const val TEMP = ".tmp"
@@ -49,6 +51,8 @@ abstract class Songs(root: File, name: String, protected val scope: CoroutineSco
                 dir.listFiles().orEmpty().mapNotNull { d ->
                     // Sobras de quando o app foi fechado no meio; as desta abertura ainda estão em uso.
                     if (d.name.endsWith(TEMP)) { if (d.lastModified() < began) d.deleteRecursively(); null }
+                    // Apagada enquanto tocava, com o app fechado logo depois.
+                    else if (!File(d, META).exists()) { if (d.lastModified() < began) d.deleteRecursively(); null }
                     else runCatching { JSONObject(File(d, META).readText()).let { trackOf(it) to it.getLong("size") } }.getOrNull()
                 }
             }
@@ -70,6 +74,8 @@ abstract class Songs(root: File, name: String, protected val scope: CoroutineSco
         gone.forEach { bytes -= sizes.remove(it) ?: 0L }
         val (wait, now) = gone.partition { it in inUse }
         later += wait
+        // Sem este arquivo ela não volta para a lista ao reabrir o app; o áudio continua até parar de tocar.
+        wait.forEach { File(dir, "$it/$META").delete() }
         erase(now)
     }
 
@@ -170,7 +176,7 @@ class Recording(private val dir: File, private val source: Source) : Sink {
             parts.forEachIndexed { i, url ->
                 currentCoroutineContext().ensureActive()
                 val f = File(temp, "$i.aac")
-                if (!f.exists()) put(url, YouTube.bytes(url))
+                if (!f.exists()) put(url, bytes(url))
                 check(f.length() > 0) { "Não consegui gravar" }
                 size += f.length()
             }
@@ -189,6 +195,12 @@ class Recording(private val dir: File, private val source: Source) : Sink {
         } finally {
             discard()
         }
+    }
+
+    /** Uma oscilação da internet não pode jogar fora a música quase completa. */
+    private suspend fun bytes(url: String): ByteArray {
+        repeat(3) { try { return YouTube.bytes(url) } catch (e: IOException) { delay(1_000L * (it + 1)) } }
+        return YouTube.bytes(url)
     }
 
     private companion object { val ids = AtomicLong() }

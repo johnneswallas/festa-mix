@@ -89,6 +89,49 @@ class ListasTest : Simulado() {
         assertTrue(e.log.lines.none { "demorou" in it }); assertTrue(e.log.lines.any { "Resposta do YouTube" in it }); e.quit()
     }
 
+    /** O YouTube recusa as recomendações e a fila acaba: seguem as do aparelho. */
+    @Test fun semFimComRecomendacoesRecusadas() {
+        YouTube.resolver = { source(it) }; YouTube.recommender = { throw Refused("Sign in to confirm you’re not a bot") }
+        try {
+            val e = engine(); val saved = track("salva")
+            ui { e.offline.download(listOf(saved)) }; waitFor("baixar", 10) { e.offline.has(saved.id) }
+            ui { e.store.endless(true); e.add(track("x")); e.play() }
+            waitFor("entra a do aparelho", 10) { e.next.track?.id == saved.id }; ui { e.store.endless(false) }; e.quit()
+        } finally { YouTube.recommender = YouTube::askRecommended }
+    }
+
+    /** A primeira não chega, mas há outra no aparelho: o silêncio é curto e a primeira volta para a fila. */
+    @Test fun silencioCurtoQuandoHaOutraPronta() {
+        val x = track("x"); val saved = track("salva")
+        YouTube.resolver = { if (it == x.id) Thread.sleep(25_000); source(it) }
+        val e = engine(); ui { e.offline.download(listOf(saved)) }; waitFor("baixar", 10) { e.offline.has(saved.id) }
+        ui { e.addAll(listOf(x, saved)); e.play() }; val began = System.nanoTime()
+        waitFor("toca a salva", 12) { e.current.track?.id == saved.id && e.current.started }
+        println("LISTAS silêncio ${(System.nanoTime() - began) / 1_000_000} ms")
+        assertTrue(ui { e.party().any { it.id == x.id } }); e.quit()
+    }
+
+    /** A atual para no meio e a próxima não chega: entra a do aparelho. */
+    @Test fun atualEProximaTravadas() {
+        val x = track("x"); val y = track("y"); val saved = track("salva")
+        YouTube.resolver = { if (it == y.id) Thread.sleep(100_000); source(it) }
+        val e = engine(); ui { e.offline.download(listOf(saved)) }; waitFor("baixar", 10) { e.offline.has(saved.id) }
+        slow = 900; ui { e.addAll(listOf(x, y, saved)); e.play() }
+        waitFor("x toca", 15) { e.current.track?.id == x.id && e.current.started }; slow = 100_000
+        waitFor("toca a salva", 50) { e.current.track?.id == saved.id && e.current.started }
+        assertTrue("y volta para a fila", ui { e.party().any { it.id == y.id } }); e.quit()
+    }
+
+    /** Fechar o app logo depois de apagar a que toca não a traz de volta. */
+    @Test fun apagadaTocandoNaoVoltaAoReabrir() {
+        YouTube.resolver = { source(it) }
+        val e = engine(); val a = track("a")
+        ui { e.offline.download(listOf(a)) }; waitFor("baixar", 10) { e.offline.has(a.id) }
+        ui { e.add(a); e.play() }; waitFor("toca", 10) { e.current.started }
+        ui { e.erase(listOf(a.id)) }; Thread.sleep(300); assertTrue(ui { e.current.canPlay })
+        val again = engine(); Thread.sleep(1_000); assertFalse(ui { again.offline.has(a.id) }); e.quit(); again.quit()
+    }
+
     @Test fun aFestaPassaNaFrenteDoDownload() {
         val order = java.util.Collections.synchronizedList(ArrayList<String>())
         YouTube.resolver = { order += it; Thread.sleep(150); source(it) }
@@ -176,6 +219,27 @@ class ListasTest : Simulado() {
                 click(57f, 561f); shot("2"); ui { net = Net("celular", true); e.offline.download(names(48)) }; Thread.sleep(3_000); shot("3-dados"); ui { e.offline.cancel() }; net = Net("wifi", false); Thread.sleep(2_500)
             }
             ui { s.close() }
+        }
+        e.quit()
+    }
+
+    @Test fun telaAjuda() {
+        val e = engine()
+        for ((name, w) in listOf("pc" to 1240, "celular" to 390)) {
+            val s = ui { ImageComposeScene(w, 1500, Density(1f)) { FestaApp(e, firstTab = 4) } }; var t = 0L
+            fun frames() { repeat(12) { ui { s.render(t) }; t += 60_000_000; Thread.sleep(15) } }
+            fun pixels() = ui { s.render(t) }.encodeToData()!!.bytes
+            frames(); val closed = pixels()
+            // O último "Ver" da tela é o da Ajuda: sobe do fim até algo mudar.
+            var y = 1480f
+            while (y > 500 && pixels().contentEquals(closed)) {
+                listOf(PointerEventType.Move to false, PointerEventType.Press to true, PointerEventType.Release to false).forEach { (type, down) ->
+                    ui { s.sendPointerEvent(type, Offset(w - 45f, y), buttons = PointerButtons(isPrimaryPressed = down), button = if (type == PointerEventType.Move) null else PointerButton.Primary) }
+                }
+                frames(); y -= 20
+            }
+            assertTrue("abriu", y > 500)
+            System.getenv("FESTA_TELAS")?.let { File(it, "ajuda-$name.png").writeBytes(pixels()) }; ui { s.close() }
         }
         e.quit()
     }

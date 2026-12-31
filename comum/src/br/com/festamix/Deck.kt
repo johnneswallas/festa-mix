@@ -9,8 +9,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -60,6 +63,9 @@ class Deck(
 
     /** Há tempo demais sem conseguir áudio, quase sempre por falta de internet. */
     val stuck get() = preparing && since > 0 && now() - since > if (limited) 2_000 else if (noNet) 10_000 else 45_000
+
+    /** Há quanto tempo espera por áudio. */
+    val waited get() = if (preparing && since > 0) now() - since else 0L
 
     /** Esperando o YouTube voltar a aceitar pedidos desta rede. */
     val limited get() = asking && library.gate.closed
@@ -140,13 +146,15 @@ class Deck(
                 try {
                     awaitNet()
                     asking = true
-                    source = library.gate.pass { withContext(Dispatchers.IO) { YouTube.resolve(t.id) } }
+                    source = library.gate.pass { runInterruptible(Dispatchers.IO) { YouTube.resolve(t.id) } }
                     library.memory.remember(t.id, source)
                     // O YouTube respondeu: o áudio tem o tempo inteiro para chegar.
                     restartWait()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    // A música saiu do deck durante a consulta: o erro não vale para a que entrou.
+                    currentCoroutineContext().ensureActive()
                     val why = YouTube.refusal(e)
                     val text = if (why == Refusal.LIMIT) "Resposta do YouTube para \"${t.title}\": ${e.message}" else "\"${t.title}\" não abriu: $e"
                     if (why != Refusal.AGE && why != Refusal.BLOCKED && text != said) { said = text; library.log.add(text) }

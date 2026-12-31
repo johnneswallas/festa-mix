@@ -121,7 +121,7 @@ class Offline(
         running.values.toList().forEach { it.cancel() }
         pending.clear()
         store()
-        note = "Download parado. As músicas que terminaram continuam salvas."
+        note = "Download parado."
     }
 
     override fun remove(ids: Collection<String>, inUse: Set<String>) {
@@ -155,6 +155,7 @@ class Offline(
         var tries = 0
         while (size == null && memory.refused(t.id) == null) {
             try {
+                while (net()?.let { it.id == null } == true) delay(500)
                 size = fetch(t)
             } catch (e: CancellationException) {
                 throw e
@@ -180,7 +181,7 @@ class Offline(
         if (!busy) note = listOfNotNull(
             if (done > 0) "$done ${if (done == 1) "música pronta" else "músicas prontas"} para tocar sem internet." else null,
             if (blocked > 0) "$blocked ${if (blocked == 1) "bloqueada" else "bloqueadas"} pelo YouTube." else null,
-            if (failed > 0) "$failed não ${if (failed == 1) "baixou" else "baixaram"}. O motivo está em Ajustes, no Log." else null,
+            if (failed > 0) "$failed não ${if (failed == 1) "baixou" else "baixaram"}." else null,
         ).joinToString(" ")
     }
 

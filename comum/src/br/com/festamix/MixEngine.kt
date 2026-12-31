@@ -22,7 +22,8 @@ import kotlin.math.abs
  * Use só na thread principal.
  */
 class MixEngine(private val platform: Platform, waits: List<Long>? = null, cacheLimit: Int? = null, calm: Long = 3_000) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** Vale enquanto o app estiver aberto, em qualquer aba. */
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val version get() = platform.version
     val system get() = if (platform.installer == ".apk") "Android" else "PC"
@@ -73,8 +74,11 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
                 if (now != null && now != net) {
                     val old = net
                     net = now
+                    if (old == null || old.id != now.id) log.add(
+                        if (now.id == null) (if (now.blocked) "O Android cortou a internet do app" else "Sem internet")
+                        else (if (old == null) "Rede" else "Rede mudou") + (if (now.kind.isEmpty()) "" else ": ${now.kind}") + if (now.metered) " (limitada)" else "",
+                    )
                     if (old != null && old.id != now.id) {
-                        log.add(if (now.id == null) (if (now.blocked) "O Android cortou a internet do app" else "Sem internet") else "Rede mudou" + if (now.metered) " (dados móveis)" else "")
                         gate.reset()
                         noNetUntil = 0
                         withContext(Dispatchers.IO) { YouTube.networkChanged() }
@@ -231,7 +235,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         val place = where(t.id)
         if (place == null || again == t.id) { again = null; return false }
         again = t.id
-        message = "\"${t.title}\" $place. Clique de novo para repetir."
+        message = "\"${t.title}\" $place."
         return true
     }
 
@@ -285,30 +289,36 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         if (!store.endless || seeking || queue.size > LOW || System.nanoTime() / 1_000_000 < seekAt) return
         val seeds = (listOfNotNull(queue.lastOrNull(), next.track, current.track, played.values.lastOrNull()) + played.values.shuffled().take(2)).distinctBy { it.id }
         if (seeds.isEmpty()) return
+        // Com a rede bloqueada ou caída, perguntar só atrapalha.
+        if (gate.closed || !online()) { if (queue.isEmpty() && next.track == null) enqueue(fromDevice()); return }
         seeking = true
         scope.launch {
             try {
                 var fresh = emptyList<Track>()
+                var answered = false
                 for (s in seeds) {
-                    fresh = unheard(withContext(Dispatchers.IO) { try { YouTube.recommended(s.id) } catch (e: java.io.IOException) { throw e } catch (e: Exception) { emptyList() } })
+                    fresh = unheard(withContext(Dispatchers.IO) { try { YouTube.recommended(s.id).also { answered = true } } catch (e: java.io.IOException) { throw e } catch (e: Exception) { if (YouTube.refusal(e) == Refusal.LIMIT) throw e; emptyList() } })
                     if (fresh.isNotEmpty()) break
                 }
                 // Já tocou tudo o que o YouTube recomenda: melhor repetir do que parar.
-                if (fresh.isEmpty()) played.clear()
-                enqueue(fresh)
+                if (fresh.isEmpty() && answered) played.clear()
+                enqueue(fresh.ifEmpty { if (queue.isEmpty()) fromDevice() else fresh })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Sem YouTube: espera voltar e, se a fila zerar, usa as baixadas.
-                if (queue.isEmpty()) {
-                    val saved = library.all().filter { where(it.id) == null }.shuffled()
-                    enqueue(saved.filter { it.id !in played }.ifEmpty { saved })
-                }
+                if (queue.isEmpty()) enqueue(fromDevice())
             } finally {
                 seeking = false
                 seekAt = System.nanoTime() / 1_000_000 + 15_000
             }
         }
+    }
+
+    /** Músicas do aparelho em ordem sorteada, de preferência as que ainda não tocaram. */
+    private fun fromDevice(): List<Track> {
+        val saved = library.all().filter { where(it.id) == null }.shuffled()
+        return saved.filter { it.id !in played }.ifEmpty { saved }
     }
 
     private fun unheard(found: List<Track>): List<Track> {
@@ -352,13 +362,13 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         changed()
     }
 
-    fun promote(index: Int) { cue(queue.removeAt(index)) }
+    fun promote(index: Int) { if (index in queue.indices) cue(queue.removeAt(index)) }
 
-    fun removeAt(index: Int) { queue.removeAt(index); changed() }
+    fun removeAt(index: Int) { if (index in queue.indices) { queue.removeAt(index); changed() } }
 
     fun move(index: Int, by: Int) {
         val to = index + by
-        if (to in queue.indices) { queue.add(to, queue.removeAt(index)); store() }
+        if (index in queue.indices && to in queue.indices) { queue.add(to, queue.removeAt(index)); store() }
     }
 
     /** Enquanto arrasta: troca de lugar sem gravar a cada passo. [dropped] grava no fim. */
@@ -411,7 +421,13 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
 
     /** Sem internet, uma música que não carrega volta para a fila e dá lugar a uma do aparelho, para a festa não parar. */
     private fun rescue() {
-        val d = decks.firstOrNull { it.stuck } ?: return
+        // Com a festa em silêncio a paciência é menor: entra a que já estiver pronta.
+        val silent = playing && (current.ended || !current.canPlay)
+        // A atual que travou no meio só sai quando a outra puder tocar; até lá, quem precisa de socorro é a outra.
+        val waiting = listOf(current, next).filter { it.track != null && !(it.started && !(it === current && next.canPlay)) }
+        val late = waiting.firstOrNull { it.stuck }
+        val d = late ?: waiting.firstOrNull { silent && it.waited > SILENCE } ?: return
+        if (late == null && !(d === current && next.canPlay) && queue.none { library.has(it.id) }) return
         val t = d.track ?: return
         if (System.nanoTime() / 1_000_000 >= noNetUntil) log.add("\"${t.title}\" " + (if (d.limited) "espera o YouTube liberar a rede" else if (!online()) "espera a internet voltar" else "demorou para carregar") + if (library.empty) "; nenhuma música no aparelho para tocar no lugar" else "; procurando uma do aparelho")
         noNetUntil = System.nanoTime() / 1_000_000 + 60_000
@@ -421,12 +437,14 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
             if (!began) { queue.add(0, t); store() }
             return
         }
-        if (d.started || library.has(t.id)) return
+        if (d.started) return
+        // Terminou de baixar enquanto esperava: abre a cópia do aparelho.
+        if (library.has(t.id)) { d.load(t); return }
         val i = queue.indexOfFirst { library.has(it.id) }
         val s = when {
             i >= 0 -> queue.removeAt(i)
             // Com o Sem fim ligado a festa não para: usa qualquer uma do aparelho, de preferência que ainda não tocou.
-            store.endless -> library.all().filter { where(it.id) == null }.shuffled().let { a -> a.firstOrNull { it.id !in played } ?: a.firstOrNull() }?.copy(auto = true) ?: return
+            store.endless -> fromDevice().firstOrNull()?.copy(auto = true) ?: return
             else -> return
         }
         queue.add(0, t)
@@ -474,7 +492,7 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
             unplayed.removeAll { it.id == t.id }
             unplayed += t.copy(auto = false)
             store.saveUnplayed(unplayed)
-            message = "\"${t.title}\" não tocou depois de $FAILURES tentativas. Está em Minhas músicas, em Não tocaram."
+            message = "\"${t.title}\" não tocou e saiu da fila."
         } else {
             failed[t.id] = count to loaded
             queue.add(minOf(3, queue.size), t)
@@ -536,6 +554,8 @@ class MixEngine(private val platform: Platform, waits: List<Long>? = null, cache
         /** Com esta quantidade ou menos na fila, o Sem fim busca mais. */
         const val LOW = 2
         const val FAILURES = 3
+        /** Silêncio máximo, em ms, se houver outra música pronta. */
+        const val SILENCE = 8_000L
         const val BATCH = 10
         const val MAX_SECONDS = 600L
     }

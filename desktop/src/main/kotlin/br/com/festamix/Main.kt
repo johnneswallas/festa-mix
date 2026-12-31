@@ -38,7 +38,7 @@ class PcPlatform(private val dir: File, val mixer: PcMixer = PcMixer(), private 
 
     override fun write(key: String, value: String) {
         values.setProperty(key, value)
-        runCatching { dir.mkdirs(); file.writer().use { values.store(it, null) } }
+        runCatching { dir.mkdirs(); file.replaceText(java.io.StringWriter().also { values.store(it, null) }.toString()) }
     }
 
     override fun network() = net()
